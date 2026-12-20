@@ -58,6 +58,12 @@ github.com/skosovsky/contexty v0.13.4 h1:l54qmURoTGAF3RhRIPojY7KZcq7yYkPc8ZN/cBa
 github.com/skosovsky/contexty v0.13.4/go.mod h1:nI2K3X+F42fSRfM1aZ0Sy09Rla5OsPgM3tXY9e+Kd6w=
 github.com/skosovsky/contexty/integration/chat v0.13.4 h1:0WQ2fQVw/rlMMVUbgzNnpG1TG9hGw5xAt7341Gv/N5U=
 github.com/skosovsky/contexty/integration/chat v0.13.4/go.mod h1:kl09kKvkSrVaNDeLsJFXyNd7aREdhJGQnXsFRpeUax4=
+github.com/skosovsky/prompty v0.18.0 h1:/oLC2Y2KOMmjaz/YRfKRMZD1xLw+Yv857RUcurN/x58=
+github.com/skosovsky/prompty v0.18.0/go.mod h1:at5rI/FJKtXwHfcY0pIEsMwYYWAVcwtH7r1/VKo8Jyw=
+github.com/skosovsky/prompty/adapter/openai v0.18.0 h1:stQoL18I9KBBbqKUgCsG5lr5fkwlRm2OvQvOkuU5xlE=
+github.com/skosovsky/prompty/adapter/openai v0.18.0/go.mod h1:izGJCYCC7ybIdqfdyHakSsWZX+rSKxvIB6g12P2NLiE=
+github.com/skosovsky/prompty/integration/toolsy v0.18.0 h1:HQjyrENJkcTRxG8weeeVL6m8EhYnkpMmxH/UioBuAo4=
+github.com/skosovsky/prompty/integration/toolsy v0.18.0/go.mod h1:u/WIzzNhTwZJl+eQEumzA3oyK9zpIwVqpro485+8OSw=
 github.com/skosovsky/routery v0.7.3 h1:6yBvnnySU6OXTx3FV4rXqnS6AuaDkv3tMYTgprCPNOY=
 github.com/skosovsky/routery v0.7.3/go.mod h1:k5/hr6oESzY0ctJAOuvU3iuRBloi90cwnWCqPjqDM7s=
 github.com/skosovsky/toolsy v0.21.0 h1:RgrnzU91j3YuYiLdCsFZ3ug2HIhMohDWFAqqzwBvoYU=

@@ -3,7 +3,7 @@ module github.com/skosovsky/prompty/adapter/gemini
 go 1.27.5
 
 require (
-	github.com/skosovsky/prompty v0.17.3
+	github.com/skosovsky/prompty v0.18.0
 	github.com/stretchr/testify v1.12.1
 	go.uber.org/goleak v1.3.0
 	google.golang.org/genai v1.85.0
@@ -49,8 +49,6 @@ require (
 	google.golang.org/grpc v1.86.0 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
 )
-
-replace github.com/skosovsky/prompty => ../..
 
 // v0.16.1 regressed the published v0.16.0 API and omitted a module.
 retract v0.16.1
