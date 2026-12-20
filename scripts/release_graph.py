@@ -125,7 +125,7 @@ def graph(mode, state, scratch):
     modules = inventory(state)
     if mode == "inventory":
         return
-    if mode == "verify":
+    if mode in ("verify", "recheck"):
         verify_export(state, scratch)
     version = (state / "version").read_text().strip()
     main = next(iter(modules))
@@ -152,6 +152,9 @@ def graph(mode, state, scratch):
     if mode == "prepare":
         return
 
+    if mode == "recheck":
+        matrix(state, recheck=True)
+        return
     verify_archives(modules, scratch, main, version)
     matrix(state)
 
@@ -190,7 +193,7 @@ def verify_archives(modules, scratch, main, version):
     subprocess.run(["go", "build", "-mod=readonly", "./..."], cwd=consumer, check=True)
 
 
-def matrix(state):
+def matrix(state, recheck=False):
     os.environ["RELEASE_GATE"] = "1"
     candidate = (state / "candidate").read_text().strip()
 
@@ -200,8 +203,9 @@ def matrix(state):
                 "candidate modified during verification")
 
     unchanged()
-    for target in ("modules", "lint", "test", "test-integration", "test-e2e", "test-live",
-                   "vuln", "cover", "fuzz", "bench"):
+    targets = ("modules", "lint", "test", "test-integration", "test-e2e", "test-live",
+               "vuln", "cover", "fuzz", "bench")
+    for target in (("vuln",) if recheck else targets):
         print("candidate:", target, flush=True)
         with (state / ("gate-" + target + ".log")).open("a") as log:
             print("candidate", candidate, "target", target, file=log, flush=True)

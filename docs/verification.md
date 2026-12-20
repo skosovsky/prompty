@@ -24,12 +24,12 @@ Use `make matrix` for the complete sequential release checks.
 | `make fix` | Go fix, formatting and lint fixes; modifies files. |
 | `make fuzz` | Every discovered fuzz function separately, 30 seconds per function. |
 | `make bench` / `make cover` | Benchmarks / temporary per-module coverage profiles. |
-| `make vuln` | Run govulncheck v1.11.0 per module, printing scanner version and database timestamp. |
+| `make vuln` | Run govulncheck v1.11.0 per module, printing scanner version and database timestamp. See the [client decision](#temporary-ollama-client-decision). |
 | `make matrix` | modules, lint, test, test-integration, test-e2e, test-live, vuln, cover, fuzz and bench in order. |
 
 Install the scanner with `go install golang.org/x/vuln/cmd/govulncheck@v1.11.0`.
 Use the public database for release checks. Only offline test fixtures set VULN_DB.
-Run `python3 scripts/test_checks.py -v` to verify the runner against local failures.
+Run `python3 -B -m unittest discover -s scripts -v` to verify the runner against local failures.
 The runner reads the generated test registries from `go list -test` before any
 TestMain executes. It matches names to Go declarations by file so that different
 implementations under mutually exclusive tags are counted separately. It checks the race and ordinary builds for missing groups.
@@ -160,6 +160,31 @@ The fixture now creates the ambiguous type at run time. The module graphs,
 checksums, tidy checks, workspace vet and build and two regeneration passes
 were checked separately. The offline SDK consumer uses four local transports.
 No integration evidence is inferred from modules with zero selected tests.
+
+## Temporary Ollama client decision
+
+Only the release owner may renew the [eight individual decisions](../adapter/ollama/README.md#published-advisory-scope).
+They expire on 2027-01-19 at 00:00 UTC. No configuration flag enables them.
+Run `make vuln` unfiltered. A clean scan needs no decision. For the reviewed
+client, the runner prints the original output, exit 3 and a line per accepted
+ID. A failed scan, missing evidence or a different finding blocks publication.
+
+The constants in `scripts/check.py` bind this decision to the SHA-256 of the
+complete `govulncheck -db https://vuln.go.dev -show traces,version ./...`
+output from `adapter/ollama` (including the 2026-12-16 21:59:06 UTC database)
+and the build inputs from `client_profile()`. The latter include the Go
+environment, selected packages, non-standard source files and dependency
+versions and sums. The local core replacement and prepared core v0.18.0 must
+supply identical compiled source. Server imports or changes in any of these
+inputs invalidate the decision. Even an unrelated database refresh requires
+review while the scanner still reports findings.
+
+For reassessment, compare the complete report and build inputs to the
+previous review. Recheck all affected Go records, the separate client,
+test binaries and executable examples. Record owners and residual risk.
+Remove obsolete decisions or obtain explicit authorization and independent
+review for a new bounded decision. Do not automatically refresh fingerprints.
+Run `python3 -B -m unittest discover -s scripts` and repeat the full matrix.
 
 ## External consumers for v0.18.0
 

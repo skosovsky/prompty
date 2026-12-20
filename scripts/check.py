@@ -1,4 +1,6 @@
 """Run one Make profile, retaining discovery, test outcomes and process status."""
+from datetime import date, datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -174,17 +176,118 @@ def tests(profile, strict):
             run("go", "tool", "cover", "-func=" + coverage)
 
 
+# Temporary release-owner decision, scoped to the audited Chat client.
+# See adapter/ollama/README.md for the individual conditions and controls.
+CLIENT_RISKS = {
+    "GO-2025-4251": "No daemon management handlers",
+    "GO-2025-3824": "Client signing only, no registry token handler",
+    "GO-2025-3695": "No server manifest loader",
+    "GO-2025-3689": "No model processor",
+    "GO-2025-3582": "No GGUF loader (nil dereference)",
+    "GO-2025-3559": "No GGUF loader (division by zero)",
+    "GO-2025-3558": "No GGUF reader",
+    "GO-2025-3557": "No GGUF allocator",
+}
+CLIENT_EXPIRY = date(2027, 1, 19)
+CLIENT_DIR = Path(__file__).resolve().parents[1] / "adapter/ollama"
+PUBLIC_DB = "https://vuln.go.dev"
+# Complete -show traces,version transcript including database timestamp.
+CLIENT_REPORT = "1eded3adbdbdf5c94a347f46cdb494ceea8f5ae0bf0b890b5759d3706f3817fc"
+CLIENT_PROFILE = "3e2741894b35810af2fee6150884d089c61172d84b8b086fd6894c2172f0ef63"
+
+
+def utc_day():
+    return datetime.now(timezone.utc).date()
+
+
+def within_window(day):
+    return date(2026, 12, 20) <= day < CLIENT_EXPIRY
+
+
+def client_profile():
+    """Bind the decision to selected packages and actual non-standard build inputs."""
+    env = run("go", "env", "GOVERSION", "GOOS", "GOARCH", "GOARM64", "CGO_ENABLED",
+              "GOEXPERIMENT", capture=True)
+    fields = ("GoFiles", "CgoFiles", "CFiles", "CXXFiles", "MFiles", "HFiles", "FFiles",
+              "SFiles", "SwigFiles", "SwigCXXFiles", "SysoFiles", "EmbedFiles")
+    data = run("go", "list", "-mod=readonly", "-deps",
+               "-json=ImportPath,Dir,Standard,Module," + ",".join(fields), "./...", capture=True)
+    decoder = json.JSONDecoder()
+    inputs = []
+    pos = 0
+    while pos < len(data):
+        pkg, pos = decoder.raw_decode(data, pos)
+        while pos < len(data) and data[pos].isspace():
+            pos += 1
+        name = pkg["ImportPath"]
+        if pkg.get("Standard"):
+            inputs.append((name,))
+            continue
+        module = pkg["Module"]
+        path = module["Path"]
+        version = module.get("Version")
+        checksum = module.get("Sum")
+        # Only the core changes from the local source to a prepared archive.
+        # Both must supply exactly the same selected files.
+        if path == "github.com/skosovsky/prompty":
+            if "Replace" in module:
+                if version != "v0.17.3" or module["Replace"]["Path"] != "../..":
+                    raise ValueError("unreviewed core replacement")
+            elif version != "v0.18.0":
+                raise ValueError("unreviewed core version")
+            version = checksum = None
+        elif "Replace" in module:
+            raise ValueError("unreviewed module replacement")
+        files = []
+        for field in fields:
+            for filename in pkg.get(field, []):
+                content = (Path(pkg["Dir"]) / filename).read_bytes()
+                files.append((field, filename, hashlib.sha256(content).hexdigest()))
+        inputs.append((name, path, version, checksum, sorted(files)))
+    return hashlib.sha256(json.dumps([env, sorted(inputs)]).encode()).hexdigest()
+
+
+def client_decision(result, db, directory, day):
+    if (result.returncode != 3 or result.stderr or db != PUBLIC_DB or directory != CLIENT_DIR
+            or not within_window(day)):
+        return False
+    ids = re.findall(r"^Vulnerability #\d+: (\S+)$", result.stdout, re.MULTILINE)
+    if (len(ids) != 8 or set(ids) != set(CLIENT_RISKS)
+            or hashlib.sha256(result.stdout.encode()).hexdigest() != CLIENT_REPORT
+            or client_profile() != CLIENT_PROFILE):
+        return False
+    for key in ids:
+        print(f"ACCEPTED temporary client risk {key} until {CLIENT_EXPIRY} UTC: {CLIENT_RISKS[key]}")
+    return True
+
+
 def vuln():
-    db = os.getenv("VULN_DB", "https://vuln.go.dev")
-    if db != "https://vuln.go.dev" and (not db.startswith("file:///") or os.getenv("RELEASE_GATE")):
-        raise ValueError("only local fixtures may override the public database")
+    db = os.getenv("VULN_DB", PUBLIC_DB)
+    if db != PUBLIC_DB and (not db.startswith("file:///") or os.getenv("RELEASE_GATE")):
+        raise ValueError("expected public Go database")
     info = run("govulncheck", "-db", db, "-version", capture=True)
     print(info, flush=True)
     if not re.search(r"(?m)^Scanner: govulncheck@" + re.escape(VULN) + "$", info):
         raise ValueError("expected govulncheck@" + VULN)
     if "DB updated:" not in info:
         raise ValueError("database status unavailable")
-    run("govulncheck", "-db", db, "./...")
+    if Path.cwd() != CLIENT_DIR or db != PUBLIC_DB:
+        run("govulncheck", "-db", db, "./...")
+        return False
+    args = ["govulncheck", "-db", db, "-show", "traces,version", "./..."]
+    print("+", *args, flush=True)
+    result = subprocess.run(args, capture_output=True, text=True)
+    print(result.stdout, end="")
+    print(result.stderr, file=sys.stderr, end="")
+    print("exit", result.returncode, flush=True)
+    if result.stderr or not result.stdout.startswith(info.strip() + "\n"):
+        raise ValueError("inconsistent Ollama scanner output")
+    if (result.returncode == 0 and "No vulnerabilities found." in result.stdout
+            and "Vulnerability #" not in result.stdout):
+        return False
+    if not client_decision(result, db, Path.cwd(), utc_day()):
+        raise ValueError("Ollama scan failed or risk decision requires review")
+    return True
 
 
 def main(profile, modules):
@@ -192,6 +295,7 @@ def main(profile, modules):
     os.environ["GOENV"] = "off"
     os.environ.pop("GOFLAGS", None)
     root = Path.cwd()
+    accepted = False
     failed = False
     if not modules:
         raise ValueError("empty module inventory")
@@ -200,7 +304,7 @@ def main(profile, modules):
         print(f"[{profile}] {module}", flush=True)
         try:
             if profile == "vuln":
-                vuln()
+                accepted = vuln() or accepted
             elif profile == "lint":
                 run("golangci-lint", "config", "verify")
                 run("golangci-lint", "fmt", "--diff")
@@ -212,6 +316,9 @@ def main(profile, modules):
         except (OSError, ValueError, subprocess.CalledProcessError) as exc:
             print(f"[{profile}] {module} FAILED: {exc}", file=sys.stderr)
             failed = True
+    if accepted and not within_window(utc_day()):
+        print("Ollama client decision expired during checks", file=sys.stderr)
+        return 1
     return int(failed)
 
 

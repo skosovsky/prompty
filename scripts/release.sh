@@ -387,6 +387,9 @@ if [[ $(get status) != complete ]]; then
   read -r -p 'Publish these exact refs? [y/N] ' answer
   [[ "$answer" == y || "$answer" == Y ]] || fail 'aborted; candidate retained'
   clean; main_source; validate; current_version
+  # A retained receipt or a delayed confirmation can outlive a risk decision.
+  graph recheck
+  clean; main_source; validate; current_version
   [[ $(get verified) == "$(receipt)" ]] || fail "verification changed"
   fast_forward
   observe || fail 'publication state changed'

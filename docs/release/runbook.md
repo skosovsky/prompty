@@ -36,6 +36,13 @@ test "$source_sha" = "$(git -c commit.gpgSign=false -c tag.gpgSign=false -c push
 make release RELEASE_SOURCE="$source_sha"
 ```
 
+Review the [temporary client decision](../verification.md#temporary-ollama-client-decision)
+in the source and candidate logs. After interactive confirmation, including
+on resume, the script checks `make vuln` again for all candidate modules
+using the isolated module graph. A failed recheck keeps the candidate
+without sending refs. Inspect before retrying. An expired or changed decision
+requires reassessment. Never update the receipt by hand.
+
 For a patch use `make release-patch` instead of the last command. The highest
 remote root version determines the next patch or pre-v1 minor. Break requires
 a tracked regular docs/releases/VERSION/NOTICE.md in the selected commit.

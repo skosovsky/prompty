@@ -62,7 +62,7 @@ Go 1.27.5, darwin/arm64, govulncheck v1.11.0, Go database dated 2026-12-16. All 
 
 * Path A runs through adapter.Translate → decodeToolSchema → api.NewToolPropertiesMap or adapter.Execute → api.Client.Chat in the standalone Chat consumer. The adapter and basic_chat test binaries also import the SDK. All three binaries returned exit 3 with the same eight IDs. The adapter package and consumer source scans returned 3. The interface alone does not establish which Chat implementation a host injects.
 * Path B covers basic_chat and basic_chat/direct executables. Neither imports Ollama. Source and binary scans returned 0 for each. The core dependency inventory also excludes the SDK. These findings concern only these builds.
-* For every row, A includes client symbols, B has none. Neither links Ollama server packages, model runners or management handlers. No path from these clients to the server implementation exists inside these binaries. An operator's remote daemon can still be affected. Keep each matching or unverified deployment profile blocked until remediation or a documented risk-owner decision. No suppression of scanner findings or release exemption.
+* For every row, A includes client symbols, B has none. Neither links Ollama server packages, model runners or management handlers. No path from these clients to the server implementation exists inside these binaries. An operator's remote daemon can still be affected. Keep each matching or unverified deployment profile blocked until remediation or a documented risk-owner decision. The [temporary release decision](#temporary-client-risk-decision) below covers only this library’s checked client profile. It grants no deployment approval.
 
 | Go report | Server condition and component | Client path / server code in binaries | Required control and owner |
 | --- | --- | --- | --- |
@@ -74,5 +74,21 @@ Go 1.27.5, darwin/arm64, govulncheck v1.11.0, Go database dated 2026-12-16. All 
 | [GO-2025-3559](https://pkg.go.dev/vuln/GO-2025-3559) | [GGUF through 0.3.14, division by zero](https://nvd.nist.gov/vuln/detail/CVE-2025-0317) | A/B, loader absent | Model owner admits only reviewed digests and isolates loading |
 | [GO-2025-3558](https://pkg.go.dev/vuln/GO-2025-3558) | [GGUF through 0.3.14, out-of-bounds read](https://nvd.nist.gov/vuln/detail/CVE-2024-12055) | A/B, reader absent | Runtime owner isolates model workers and restricts artifact access |
 | [GO-2025-3557](https://pkg.go.dev/vuln/GO-2025-3557) | [GGUF through 0.3.14, resource exhaustion](https://nvd.nist.gov/vuln/detail/CVE-2025-0315) | A/B, allocator absent | Runtime owner restricts uploads and enforces memory and CPU limits |
+
+### Temporary client risk decision
+
+The prompty release owner accepts residual risk for each of the eight rows above
+from 2026-12-20 UTC until **2027-01-19 00:00 UTC** (exclusive). The basis is
+the absence of the respective server component in the reviewed client, as
+documented in each row. The findings remain visible. This is neither a fix nor
+a classification as false positives. The decision applies only to the source
+check of `adapter/ollama` on Go 1.27.5, darwin/arm64 v8.0, CGO enabled, with
+the official SDK v0.40.25. It does not cover a daemon, Cloud, model, application,
+test binary or another module.
+
+[Verification](../../docs/verification.md#temporary-ollama-client-decision)
+stops for review on expiry or any mismatch in the checked build or scanner
+report. The release owner must reassess each affected row before a new
+decision. A zero scanner exit needs no exception.
 
 See [independent rollback](../../docs/migration.md#ollama-client-and-server).

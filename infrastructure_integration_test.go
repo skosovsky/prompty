@@ -311,9 +311,14 @@ func TestIntegrationReleaseBreak(t *testing.T) {
 	require.Contains(t, f.record(t, "verified"), candidate)
 	steps := f.record(t, "steps")
 	require.Contains(t, steps, "lint\ntest\ntest-integration\ntest-e2e\ntest-live\nvuln\ncover\nfuzz\nbench")
+	// A cached receipt cannot carry an expired decision through approval.
+	output, err = f.run(t, "resume", "y\n", "FAIL_STEP=vuln")
+	require.Error(t, err, output)
+	require.Equal(t, before, fixtureCommand(t, f.remote, "git", "show-ref"))
+	require.Equal(t, candidate, f.record(t, "candidate"))
 	output, err = f.run(t, "resume", "y\n", "FAIL_STEP=test-live")
 	require.NoError(t, err, output)
-	assert.Equal(t, steps, f.record(t, "steps"))
+	assert.Equal(t, steps+"\nvuln\nvuln", f.record(t, "steps"))
 	assert.Equal(t, f.source, fixtureCommand(t, f.remote, "git", "rev-parse", "main"))
 	for _, ref := range []string{"v0.18.0", "extensions/widget/v0.18.0"} {
 		assert.Equal(t, candidate, fixtureCommand(t, f.remote, "git", "rev-parse", "refs/tags/"+ref))
