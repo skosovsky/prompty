@@ -110,3 +110,30 @@ class ClientProfileTest(unittest.TestCase):
             del sdk["Replace"]
             graph.append({"ImportPath": sdk["Path"] + "/server", "Module": sdk})
             self.assertNotEqual(profile, fingerprint())
+
+
+class ScannerOutputTest(unittest.TestCase):
+    def test_clean_exit_requires_clean_output(self):
+        # Arrange.
+        header = ("Go: go1.27.5\nScanner: govulncheck@v1.11.0\nDB: https://vuln.go.dev\n"
+                  "DB updated: 2026-12-16 21:59:06 +0000 UTC\n\n")
+        clean = "No vulnerabilities found.\n"
+        empty = header.split("DB updated:")[0] + "DB updated:\n\n"
+        for client in (False, True):
+            for meta, output, stderr in [(header, clean + "EXTRA WARNING\n", ""),
+                                         (header, clean, "warning"), (header, "", ""),
+                                         (empty, clean, ""), (header, clean, "")]:
+                with self.subTest(client=client, output=output, stderr=stderr, meta=meta):
+                    directory = Path.cwd() if client else Path.cwd() / "adapter/ollama"
+
+                    def scanner(args, **kwargs):
+                        version = "-version" in args
+                        prefix = meta if version or "-show" in args else ""
+                        return subprocess.CompletedProcess(args, 0, prefix + ("" if version else output), stderr)
+
+                    # Act and assert.
+                    with patch.object(check, "CLIENT_DIR", directory), patch.object(
+                            check.subprocess, "run", side_effect=scanner):
+                        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                            status = check.main("vuln", ["."])
+                    self.assertEqual(status == 0, meta == header and output == clean and not stderr)

@@ -316,9 +316,22 @@ func TestIntegrationReleaseBreak(t *testing.T) {
 	require.Error(t, err, output)
 	require.Equal(t, before, fixtureCommand(t, f.remote, "git", "show-ref"))
 	require.Equal(t, candidate, f.record(t, "candidate"))
+	// A UTC rollover during remote checks invalidates the pre-push recheck.
+	clock := t.TempDir()
+	date := filepath.Join(clock, "date")
+	fixtureWrite(t, date, `#!/bin/sh
+if [ "$*" != "-u +%Y%m%d" ]; then exec /bin/date "$@"; fi
+if [ -f "$0.seen" ]; then echo 20270119; else touch "$0.seen"; echo 20270118; fi
+`)
+	require.NoError(t, os.Chmod(date, 0o755))
+	output, err = f.run(t, "resume", "y\n", "PATH="+clock+":"+os.Getenv("PATH"))
+	require.Error(t, err, output)
+	require.Contains(t, output, "UTC day changed")
+	require.Equal(t, before, fixtureCommand(t, f.remote, "git", "show-ref"))
+	require.Equal(t, candidate, f.record(t, "candidate"))
 	output, err = f.run(t, "resume", "y\n", "FAIL_STEP=test-live")
 	require.NoError(t, err, output)
-	assert.Equal(t, steps+"\nvuln\nvuln", f.record(t, "steps"))
+	assert.Equal(t, steps+"\nvuln\nvuln\nvuln", f.record(t, "steps"))
 	assert.Equal(t, f.source, fixtureCommand(t, f.remote, "git", "rev-parse", "main"))
 	for _, ref := range []string{"v0.18.0", "extensions/widget/v0.18.0"} {
 		assert.Equal(t, candidate, fixtureCommand(t, f.remote, "git", "rev-parse", "refs/tags/"+ref))

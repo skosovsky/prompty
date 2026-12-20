@@ -264,29 +264,25 @@ def client_decision(result, db, directory, day):
 def vuln():
     db = os.getenv("VULN_DB", PUBLIC_DB)
     if db != PUBLIC_DB and (not db.startswith("file:///") or os.getenv("RELEASE_GATE")):
-        raise ValueError("expected public Go database")
-    info = run("govulncheck", "-db", db, "-version", capture=True)
-    print(info, flush=True)
-    if not re.search(r"(?m)^Scanner: govulncheck@" + re.escape(VULN) + "$", info):
-        raise ValueError("expected govulncheck@" + VULN)
-    if "DB updated:" not in info:
-        raise ValueError("database status unavailable")
-    if Path.cwd() != CLIENT_DIR or db != PUBLIC_DB:
-        run("govulncheck", "-db", db, "./...")
-        return False
+        raise ValueError("only local fixtures may override the public database")
+    # Read metadata from the actual scan, not a separate version probe.
     args = ["govulncheck", "-db", db, "-show", "traces,version", "./..."]
     print("+", *args, flush=True)
     result = subprocess.run(args, capture_output=True, text=True)
     print(result.stdout, end="")
     print(result.stderr, file=sys.stderr, end="")
     print("exit", result.returncode, flush=True)
-    if result.stderr or not result.stdout.startswith(info.strip() + "\n"):
-        raise ValueError("inconsistent Ollama scanner output")
-    if (result.returncode == 0 and "No vulnerabilities found." in result.stdout
-            and "Vulnerability #" not in result.stdout):
+    header, _, body = result.stdout.partition("\n\n")
+    expected = (r"Go: go\d+\.\d+\.\d+\nScanner: govulncheck@" + re.escape(VULN)
+                + r"\nDB: " + re.escape(db) + r"\nDB updated: (.+) \+0000 UTC")
+    match = re.fullmatch(expected, header)
+    if result.stderr or not match:
+        raise ValueError("unexpected scanner output or missing database status")
+    datetime.strptime(match[1], "%Y-%m-%d %H:%M:%S")
+    if result.returncode == 0 and body == "No vulnerabilities found.\n":
         return False
     if not client_decision(result, db, Path.cwd(), utc_day()):
-        raise ValueError("Ollama scan failed or risk decision requires review")
+        raise ValueError("scan failed or risk decision requires review")
     return True
 
 

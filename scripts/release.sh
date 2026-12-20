@@ -388,6 +388,8 @@ if [[ $(get status) != complete ]]; then
   [[ "$answer" == y || "$answer" == Y ]] || fail 'aborted; candidate retained'
   clean; main_source; validate; current_version
   # A retained receipt or a delayed confirmation can outlive a risk decision.
+  recheck_day=$(date -u +%Y%m%d)
+  [[ "$recheck_day" =~ ^[0-9]{8}$ ]] || fail 'invalid UTC day'
   graph recheck
   clean; main_source; validate; current_version
   [[ $(get verified) == "$(receipt)" ]] || fail "verification changed"
@@ -397,6 +399,8 @@ if [[ $(get status) != complete ]]; then
   validate
   [[ $(get refs) == "$approved_refs" && $(receipt) == "$approved_receipt" &&
      $(get verified) == "$approved_receipt" ]] || fail 'approved refs changed'
+  # Decisions expire on a UTC day boundary. Recheck if remote I/O crossed it.
+  [[ $(date -u +%Y%m%d) == "$recheck_day" ]] || fail 'UTC day changed; resume for a fresh check'
   put attempted yes
   put status unknown
   git -C "$checkout" push --atomic --no-signed -- "$remote" "${refs[@]}" || true
