@@ -49,7 +49,7 @@ func TestNativePartialControlActualVertexSDKRequest(t *testing.T) {
 	profile := prompty.CapabilityProfile{
 		Identity: prompty.ProfileIdentity{
 			Provider: "gemini",
-			Endpoint: server.URL,
+			Endpoint: "vertex+" + server.URL,
 			Model:    "fixture",
 		},
 		Provenance: "local Vertex converter fixture",
@@ -59,7 +59,7 @@ func TestNativePartialControlActualVertexSDKRequest(t *testing.T) {
 			CapabilityIncrementalToolArguments: prompty.CapabilitySupported,
 		},
 	}
-	client := adapter.NewClient(New(WithClient(sdk), WithModel("fixture"), WithProfiles(server.URL, profile)))
+	client := adapter.NewClient(New(WithClient(sdk), WithModel("fixture"), WithProfiles("vertex+"+server.URL, profile)))
 	// Act.
 	stream := client.ExecuteStream(t.Context(), partialExecution(), prompty.StreamNative)
 	for _, streamErr := range stream.Events() {
@@ -85,10 +85,10 @@ func TestPartialControlCannotInventMLDevMapperOrUseSync(t *testing.T) {
 		})}, HTTPOptions: genai.HTTPOptions{BaseURL: "https://fixture.invalid"},
 	})
 	require.NoError(t, err)
-	a := New(WithClient(sdk))
+	a := New(WithClient(sdk), WithModel("fixture"))
 	// Act.
 	_, translateErr := a.Translate(partialExecution())
-	_, syncErr := a.Execute(t.Context(), &Request{Config: &genai.GenerateContentConfig{
+	_, syncErr := a.Execute(t.Context(), &Request{Model: "fixture", Config: &genai.GenerateContentConfig{
 		ToolConfig: &genai.ToolConfig{
 			FunctionCallingConfig: &genai.FunctionCallingConfig{StreamFunctionCallArguments: new(true)},
 		},
@@ -104,7 +104,7 @@ func TestPartialControlCannotInventMLDevMapperOrUseSync(t *testing.T) {
 func TestPartialControlPreservesForcedSelectionAndRejectsConflicts(t *testing.T) {
 	t.Parallel()
 	// Arrange: pure translation retains an existing explicit native forced choice.
-	a := New()
+	a := New(WithModel("fixture"))
 	execution := partialExecution()
 	execution.ForcedTool = "lookup"
 	// Act.
@@ -146,7 +146,7 @@ func TestCheckedPartialKnowledgeRejectsBeforeProviderIO(t *testing.T) {
 			profile := prompty.CapabilityProfile{
 				Identity: prompty.ProfileIdentity{
 					Provider: "gemini",
-					Endpoint: "https://fixture.invalid",
+					Endpoint: "vertex+https://fixture.invalid",
 					Model:    "fixture",
 				},
 				Provenance: "fixture caller knowledge",
@@ -157,7 +157,7 @@ func TestCheckedPartialKnowledgeRejectsBeforeProviderIO(t *testing.T) {
 				},
 			}
 			client := adapter.NewClient(
-				New(WithClient(sdk), WithModel("fixture"), WithProfiles("https://fixture.invalid", profile)),
+				New(WithClient(sdk), WithModel("fixture"), WithProfiles("vertex+https://fixture.invalid", profile)),
 			)
 			// Act.
 			stream := client.ExecuteStream(t.Context(), partialExecution(), prompty.StreamNative)

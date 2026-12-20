@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -127,9 +128,6 @@ func TestRecipePreservesAdmissionErrorsBeforeRegistry(t *testing.T) {
 type shadowedSchemaUnsupported struct {
 	Value chan int `json:"value"`
 }
-type ambiguousSchemaUnsupported struct {
-	Value func() `json:"value"`
-}
 
 func TestSchemaInfersOnlyDominantFields(t *testing.T) {
 	t.Parallel()
@@ -150,10 +148,11 @@ func TestSchemaInfersOnlyDominantFields(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, compiled.ValidateJSON(document))
 	// Ambiguous same-depth fields are both excluded before type inference.
-	schema, err = ExtractSchema(struct {
-		shadowedSchemaUnsupported
-		ambiguousSchemaUnsupported //nolint:govet // deliberate JSON field ambiguity tests encoding/json dominance.
-	}{})
+	ambiguous := reflect.StructOf([]reflect.StructField{
+		{Name: "Channel", Type: reflect.TypeFor[chan int](), Tag: `json:"value"`},
+		{Name: "Callback", Type: reflect.TypeFor[func()](), Tag: `json:"value"`},
+	})
+	schema, err = ExtractSchema(reflect.Zero(ambiguous).Interface())
 	require.NoError(t, err)
 	require.Empty(t, schema["properties"])
 	// A selected unsupported field still fails.

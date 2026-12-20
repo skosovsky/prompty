@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"iter"
 
 	"github.com/ollama/ollama/api"
@@ -22,9 +23,15 @@ func (*Adapter) SupportsToolNameCorrelation() bool { return true }
 
 // PrepareNativeRequest exposes the actual stream flag in translated capture.
 // It does not mutate the caller's request or dispatch.
-func (*Adapter) PrepareNativeRequest(req *api.ChatRequest) (*api.ChatRequest, error) {
+func (a *Adapter) PrepareNativeRequest(req *api.ChatRequest) (*api.ChatRequest, error) {
 	if req == nil {
 		return nil, adapter.ErrNilExecution
+	}
+	if _, err := adapter.ResolveModel(req.Model, nil); err != nil {
+		return nil, err
+	}
+	if err := a.checkFormat(req.Model, len(req.Format) > 0); err != nil {
+		return nil, err
 	}
 	copyRequest := *req
 	stream := true
@@ -49,52 +56,29 @@ func (a *Adapter) StreamEvents(ctx context.Context, req *api.ChatRequest) iter.S
 			return
 		}
 		state := nativeStreamState{serial: 0, finished: false, hasTools: false, toolRefs: make(map[string]string)}
+		if ctx.Err() != nil {
+			yield(nil, ctx.Err())
+			return
+		}
+		var finish *prompty.ResponseChunk
 		stopped := false
 		err = a.client.Chat(ctx, request, func(raw api.ChatResponse) error {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			frame, parseErr := state.frame(a, raw)
 			if parseErr != nil && frame == nil && !state.finished {
 				// A later failed frame may have no parts of its own. Revoke continuation
 				// for the already accumulated prefix before publishing the error.
-				frame = &prompty.ResponseChunk{
-					Model:              "",
-					Identity:           prompty.StreamIdentity{MessageID: "", PartIDs: nil},
-					Content:            nil,
-					ProviderState:      nil,
-					StateUpdates:       nil,
-					Finalizations:      nil,
-					Annotations:        nil,
-					MessageAnnotations: nil,
-					Usage: prompty.Usage{
-						PromptTokens:              0,
-						CompletionTokens:          0,
-						TotalTokens:               0,
-						PromptTokensCached:        0,
-						PromptTokensCacheCreation: 0,
-						CompletionTokensReasoning: 0,
-						Known:                     nil,
-						Mode:                      "",
-					},
-					Outcome: "",
-					Diagnostics: prompty.ExecutionDiagnostics{
-						Profile:    prompty.ProfileIdentity{Provider: "", Endpoint: "", Model: "", ModelFamily: ""},
-						Snapshot:   "",
-						Provenance: "",
-						Override:   false,
-						Checks:     nil,
-						Schemas:    nil,
-						Capture:    nil,
-						Cache:      nil,
-					},
-					FinishReason:            "",
-					Result:                  nil,
-					Kind:                    prompty.StreamDelta,
-					ContinuationUnavailable: true,
-				}
+				frame = new(prompty.ResponseChunk)
+				frame.Kind = prompty.StreamDelta
+				frame.ContinuationUnavailable = true
 			}
 			data, marshalErr := json.Marshal(raw)
 			var captureErr error
 			if marshalErr != nil {
-				captureErr = adapter.ErrInvalidResponse
+				parseErr = errors.Join(parseErr, adapter.ErrInvalidResponse)
+				captureErr = adapter.RecordProviderChunkEncodingFailure(ctx)
 			} else {
 				captureErr = adapter.CaptureProviderChunk(
 					ctx,
@@ -109,22 +93,46 @@ func (a *Adapter) StreamEvents(ctx context.Context, req *api.ChatRequest) iter.S
 					},
 				)
 			}
+			// A required observation failed. Do not publish a frame that lets
+			// consumer cancellation hide the failure.
+			if captureErr != nil {
+				return &chatCallbackError{cause: errors.Join(parseErr, captureErr)}
+			}
+			// Commit only after the SDK has drained the response without error.
+			if frame != nil && frame.Kind == prompty.StreamFinish {
+				finish = new(prompty.ResponseChunk)
+				finish.Kind, finish.FinishReason, finish.Outcome = frame.Kind, frame.FinishReason, frame.Outcome
+				frame.Kind, frame.FinishReason, frame.Outcome = prompty.StreamDelta, "", ""
+				if len(frame.Content) == 0 {
+					frame.Kind = prompty.StreamUsage
+				}
+			}
 			if frame != nil && !yield(frame, nil) {
 				stopped = true
 				return errNativeConsumerStop
 			}
-			if callbackErr := errors.Join(parseErr, captureErr); callbackErr != nil {
-				return &chatCallbackError{cause: callbackErr}
+			if parseErr != nil {
+				return &chatCallbackError{cause: parseErr}
 			}
 			return nil
 		})
 		if stopped {
 			return
 		}
-		if err != nil {
+		callback, fromCallback := errors.AsType[*chatCallbackError](err)
+		switch {
+		case fromCallback:
+			yield(nil, callback.cause)
+		case errors.Is(err, io.ErrUnexpectedEOF) && ctx.Err() == nil:
+			yield(nil, errors.Join(prompty.ErrStreamProtocol, adapter.ErrInvalidResponse))
+		case err != nil:
 			yield(nil, safeChatError(ctx, err))
-		} else if !state.finished {
+		case ctx.Err() != nil:
+			yield(nil, ctx.Err())
+		case finish == nil:
 			yield(nil, prompty.ErrStreamProtocol)
+		default:
+			yield(finish, nil)
 		}
 	}
 }

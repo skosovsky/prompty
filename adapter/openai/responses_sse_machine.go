@@ -10,26 +10,36 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/openai/openai-go/v3/responses"
+	"github.com/openai/openai-go/v4/responses"
 
 	"github.com/skosovsky/prompty"
+)
+
+const (
+	wireContentPartDone = "response.content_part.done"
+	wireRefusalDone     = "response.refusal.done"
 )
 
 // responseSSEMachine owns one invocation's provider correlations. It emits
 // logical deltas, never a second copy of completed output. Common Stream owns
 // exact finalization checks, assembly, cancellation and terminal delivery.
 type responseSSEMachine struct {
-	creation *preparedResponseCreate
-	handle   *responseStreamHandle
-	sequence int64
-	started  bool
-	finished bool
-	items    []*responseSSEItem
-	ids      map[string]bool
+	creation   *preparedResponseCreate
+	handle     *responseStreamHandle
+	sequence   int64
+	started    bool
+	pending    *prompty.RemoteResponseResult
+	pendingErr error
+	items      []*responseSSEItem
+	ids        map[string]bool
+	order      []string
+	nextHosted int
 }
 
 type responseSSEItem struct {
 	initial         responses.ResponseOutputItemUnion
+	hostedComplete  bool
+	hosted          []prompty.MessageAnnotation
 	done            bool
 	parts           []*responseSSEPart
 	summaryIndex    int64
@@ -51,20 +61,65 @@ type responseSSEPart struct {
 
 func newResponseSSEMachine(creation *preparedResponseCreate, handle *responseStreamHandle) *responseSSEMachine {
 	return &responseSSEMachine{
-		started:  false,
-		finished: false,
+		started: false,
+		pending: nil, pendingErr: nil,
 		items:    nil,
 		creation: creation,
 		handle:   handle,
-		sequence: -1,
-		ids:      make(map[string]bool),
+		sequence: -1, order: nil, nextHosted: 0,
+		ids: make(map[string]bool),
 	}
 }
 
 func (s *responseSSEMachine) accept(event responses.ResponseStreamEventUnion) ([]*prompty.ResponseChunk, error) {
-	if !uniqueResponseJSON([]byte(event.RawJSON())) || !validResponseSSESource([]byte(event.RawJSON())) ||
+	frames, err := s.acceptEvent(event)
+	if err != nil && eventRefusal(event) {
+		// An independently observed refusal remains visible even if the same
+		// event fails ordering or consistency checks. No text is re-emitted.
+		for _, frame := range frames {
+			if frame.Outcome == prompty.OutcomeRefusal {
+				return frames, err
+			}
+		}
+		frames = append(frames, refusalEvidence()...)
+	}
+	return frames, err
+}
+
+func eventRefusal(event responses.ResponseStreamEventUnion) bool {
+	raw := event.RawJSON()
+	kind, err := checkedSourceString(raw, wireType, event.Type)
+	if err != nil || kind == "" {
+		return false
+	}
+	switch kind {
+	case "response.created", "response.in_progress", "response.completed", "response.failed", "response.incomplete":
+		source, fieldErr := sourceField(raw, "response")
+		return fieldErr == nil && source != nil && explicitResponseRefusal(&event.Response)
+	case "response.output_item.added", "response.output_item.done":
+		source, fieldErr := sourceField(raw, "item")
+		return fieldErr == nil && source != nil &&
+			containsResponseRefusal([]responses.ResponseOutputItemUnion{event.Item})
+	case "response.content_part.added", wireContentPartDone:
+		part, fieldErr := sourceField(raw, "part")
+		return fieldErr == nil && uniqueResponseJSON(part) && validResponseRecord(part) &&
+			event.Part.Type == wireRefusal && event.Part.JSON.Refusal.Valid()
+	case wireRefusalDone:
+		value, fieldErr := sourceField(raw, wireRefusal)
+		return fieldErr == nil && responseSSEString(value)
+	case wireResponseRefusalDelta:
+		value, fieldErr := sourceField(raw, "delta")
+		return fieldErr == nil && responseSSEString(value)
+	}
+	return false
+}
+
+func (s *responseSSEMachine) acceptEvent(event responses.ResponseStreamEventUnion) ([]*prompty.ResponseChunk, error) {
+	source := prompty.JSONDocument(event.RawJSON())
+	if !source.IsValid() || !uniqueResponseJSON(source) || !validResponseSSESource(source) ||
 		!event.JSON.Type.Valid() ||
-		!event.JSON.SequenceNumber.Valid() || event.SequenceNumber <= s.sequence || s.finished {
+		!event.JSON.SequenceNumber.Valid() || event.SequenceNumber <= s.sequence ||
+		s.pending != nil {
 		return nil, prompty.ErrStreamProtocol
 	}
 	s.sequence = event.SequenceNumber
@@ -72,11 +127,11 @@ func (s *responseSSEMachine) accept(event responses.ResponseStreamEventUnion) ([
 		if s.started || !event.JSON.Response.Valid() {
 			return nil, prompty.ErrStreamProtocol
 		}
+		if event.Response.Status != responses.ResponseStatusInProgress || len(event.Response.Output) != 0 {
+			return nil, prompty.ErrStreamProtocol
+		}
 		if err := s.handle.observeResponse(&event.Response); err != nil {
 			return nil, err
-		}
-		if event.Response.Status != responses.ResponseStatusInProgress {
-			return nil, prompty.ErrStreamProtocol
 		}
 		s.started = true
 		frames := []*prompty.ResponseChunk{
@@ -115,13 +170,7 @@ func (s *responseSSEMachine) accept(event responses.ResponseStreamEventUnion) ([
 	}
 	switch event.Type {
 	case "response.in_progress":
-		if !event.JSON.Response.Valid() || event.Response.Status != responses.ResponseStatusInProgress {
-			return nil, prompty.ErrStreamProtocol
-		}
-		if err := s.handle.observeResponse(&event.Response); err != nil {
-			return nil, err
-		}
-		return responseSSELifecycleUsage(&event.Response)
+		return s.progress(event)
 	case "response.output_item.added":
 		return s.addItem(event)
 	case "response.content_part.added", "response.reasoning_summary_part.added":
@@ -129,8 +178,8 @@ func (s *responseSSEMachine) accept(event responses.ResponseStreamEventUnion) ([
 	case "response.output_text.delta", wireResponseRefusalDelta, "response.function_call_arguments.delta",
 		"response.reasoning_summary_text.delta":
 		return s.delta(event)
-	case "response.output_text.done", "response.refusal.done", "response.function_call_arguments.done",
-		"response.reasoning_summary_text.done", "response.content_part.done", wireResponseReasoningSummaryPartDone:
+	case "response.output_text.done", wireRefusalDone, "response.function_call_arguments.done",
+		"response.reasoning_summary_text.done", wireContentPartDone, wireResponseReasoningSummaryPartDone:
 		return nil, s.checkDone(event)
 	case "response.output_item.done":
 		return s.doneItem(event)
@@ -142,11 +191,7 @@ func (s *responseSSEMachine) accept(event responses.ResponseStreamEventUnion) ([
 		"response.file_search_call.in_progress",
 		"response.file_search_call.searching",
 		"response.file_search_call.completed":
-		item, err := s.item(event)
-		if err != nil || !strings.HasPrefix(event.Type, "response."+item.initial.Type+".") {
-			return nil, prompty.ErrStreamProtocol
-		}
-		return nil, nil
+		return nil, s.searchProgress(event)
 	case "response.completed", "response.failed", "response.incomplete":
 		return s.terminal(event)
 	case wireError:
@@ -156,15 +201,24 @@ func (s *responseSSEMachine) accept(event responses.ResponseStreamEventUnion) ([
 	}
 }
 
+func (s *responseSSEMachine) searchProgress(event responses.ResponseStreamEventUnion) error {
+	item, err := s.item(event)
+	if err != nil || item.hostedComplete || !strings.HasPrefix(event.Type, "response."+item.initial.Type+".") {
+		return prompty.ErrStreamProtocol
+	}
+	item.hostedComplete = strings.HasSuffix(event.Type, ".completed")
+	return nil
+}
+
 // Validate consumed wire fields before using SDK values: the SDK accepts some
 // numbers as strings and truncates fractional indices. Extra provider fields
 // remain available in RawJSON and are not rejected by this check.
 func validResponseSSESource(source []byte) bool {
 	var fields map[string]json.RawMessage
-	if json.Unmarshal(source, &fields) != nil || fields == nil {
+	if json.Unmarshal(source, &fields) != nil || fields == nil || !exactResponseKeys(fields) {
 		return false
 	}
-	for _, key := range []string{wireType, "item_id", "delta", wireText, wireRefusal, "arguments", "name"} {
+	for _, key := range []string{wireType, "item_id", "delta", wireText, wireRefusal, wireArguments, wireName} {
 		if value, present := fields[key]; present && !responseSSEString(value) {
 			return false
 		}
@@ -176,8 +230,11 @@ func validResponseSSESource(source []byte) bool {
 			}
 		}
 	}
-	for _, key := range []string{"item", "part", "response"} {
-		if value, present := fields[key]; present && !validResponseSSERecord(value) {
+	if value, present := fields["response"]; present && !validResponseObject(value) {
+		return false
+	}
+	for _, key := range []string{"item", "part"} {
+		if value, present := fields[key]; present && !validResponseRecord(value) {
 			return false
 		}
 	}
@@ -189,24 +246,30 @@ func responseSSEString(value json.RawMessage) bool {
 		return false
 	}
 	var text string
-	return json.Unmarshal(value, &text) == nil
+	return value.IsValid() && json.Unmarshal(value, &text) == nil
 }
 
 //nolint:gocognit // Ordered provider protocol checks preserve capture, partial-result and terminal-state semantics.
-func validResponseSSERecord(source json.RawMessage) bool {
+func validResponseRecord(source json.RawMessage) bool {
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(source, &fields) != nil || fields == nil {
 		return false
 	}
-	for _, key := range []string{wireType, "id", "model", "status", "role", "call_id", "name", "arguments", wireText, wireRefusal} {
+	for _, key := range []string{wireType, "id", wireModel, wireStatus, "role", "call_id", wireName, wireArguments, wireText, wireRefusal} {
 		if value, present := fields[key]; present && !responseSSEString(value) {
 			return false
 		}
 	}
-	for _, key := range []string{wireOutput, "content", "summary"} {
+	if !exactResponseKeys(fields) {
+		return false
+	}
+	if !validResponseAnnotations(fields) {
+		return false
+	}
+	for _, key := range []string{wireOutput, wireContent, "summary"} {
 		// Private reasoning content stays an opaque source field; its codec owns
 		// validation. Only its public summary is consumed by this stream machine.
-		if key == "content" && string(fields[wireType]) == `"reasoning"` {
+		if key == wireContent && string(fields[wireType]) == `"reasoning"` {
 			continue
 		}
 		if value, present := fields[key]; present {
@@ -215,7 +278,7 @@ func validResponseSSERecord(source json.RawMessage) bool {
 				return false
 			}
 			for _, record := range records {
-				if !validResponseSSERecord(record) {
+				if !validResponseRecord(record) {
 					return false
 				}
 			}
@@ -268,13 +331,16 @@ func (s *responseSSEMachine) addItem(event responses.ResponseStreamEventUnion) (
 		summaryPartDone: nil,
 		finalized:       false,
 		doneSource:      "",
-		initial:         event.Item,
-		summaryIndex:    -1,
+		initial:         event.Item, hostedComplete: false, hosted: nil,
+		summaryIndex: -1,
+	}
+	if (event.Item.Type == wireMessage || event.Item.JSON.Status.Valid()) && event.Item.Status != wireInProgress {
+		return nil, prompty.ErrStreamProtocol
 	}
 	var content prompty.ContentPart
 	switch event.Item.Type {
 	case wireMessage:
-		if event.Item.Role != "assistant" || len(event.Item.Content) != 0 {
+		if event.Item.Role != wireAssistant || len(event.Item.Content) != 0 || !validResponsePhase(event.Item) {
 			return nil, prompty.ErrStreamProtocol
 		}
 	case wireReasoning:
@@ -339,6 +405,7 @@ func (s *responseSSEMachine) addItem(event responses.ResponseStreamEventUnion) (
 	if content == nil {
 		return nil, nil
 	}
+	s.order = append(s.order, item.parts[0].id)
 	return []*prompty.ResponseChunk{s.partDelta(item.parts[0], content)}, nil
 }
 
@@ -429,6 +496,13 @@ func (s *responseSSEMachine) addPart(event responses.ResponseStreamEventUnion) (
 		part.annotations = append(part.annotations, []byte(annotation.RawJSON()))
 	}
 	item.parts = append(item.parts, part)
+	if item.initial.Phase == phaseCommentary {
+		if part.kind == wireRefusal {
+			return refusalEvidence(), nil
+		}
+		return nil, nil
+	}
+	s.order = append(s.order, part.id)
 	chunk := s.partDelta(part, prompty.TextPart{CachePolicy: nil, Text: text})
 	if part.kind == wireRefusal {
 		chunk.Outcome = prompty.OutcomeRefusal
@@ -460,7 +534,9 @@ func (s *responseSSEMachine) delta(event responses.ResponseStreamEventUnion) ([]
 		if event.Type == wireResponseRefusalDelta {
 			kind = wireRefusal
 		}
-		if part.kind != kind {
+		// A later text segment has already been delivered. Accepting
+		// more bytes for an earlier segment would reorder the observed JSON.
+		if part.kind != kind || event.ContentIndex != int64(len(item.parts)-1) {
 			return nil, prompty.ErrStreamProtocol
 		}
 		content = prompty.TextPart{CachePolicy: nil, Text: event.Delta}
@@ -486,6 +562,9 @@ func (s *responseSSEMachine) delta(event responses.ResponseStreamEventUnion) ([]
 		item.summaries[event.SummaryIndex] += event.Delta
 	}
 	part.text += event.Delta
+	if item.initial.Phase == phaseCommentary {
+		return nil, nil
+	}
 	return []*prompty.ResponseChunk{s.partDelta(part, content)}, nil
 }
 
@@ -495,7 +574,7 @@ func responseSSENameMatches(source, expected string) bool {
 	if json.Unmarshal([]byte(source), &fields) != nil {
 		return false
 	}
-	raw, present := fields["name"]
+	raw, present := fields[wireName]
 	if !present {
 		return true
 	}
@@ -517,7 +596,7 @@ func (s *responseSSEMachine) checkDone(event responses.ResponseStreamEventUnion)
 			return prompty.ErrStreamProtocol
 		}
 		text = event.Arguments
-	case "response.refusal.done":
+	case wireRefusalDone:
 		if part.kind != wireRefusal || !event.JSON.Refusal.Valid() {
 			return prompty.ErrStreamProtocol
 		}
@@ -526,7 +605,7 @@ func (s *responseSSEMachine) checkDone(event responses.ResponseStreamEventUnion)
 		if part.kind != wireOutputText || !event.JSON.Text.Valid() {
 			return prompty.ErrStreamProtocol
 		}
-	case "response.content_part.done":
+	case wireContentPartDone:
 		if part.contentDone || !event.JSON.Part.Valid() || event.Part.Type != part.kind {
 			return prompty.ErrStreamProtocol
 		}
@@ -597,7 +676,7 @@ func (s *responseSSEMachine) checkDone(event responses.ResponseStreamEventUnion)
 	return nil
 }
 
-//nolint:funlen,gocognit // Ordered provider protocol checks preserve capture, partial-result and terminal-state semantics.
+//nolint:gocognit // Ordered provider protocol checks preserve capture, partial-result and terminal-state semantics.
 func (s *responseSSEMachine) doneItem(event responses.ResponseStreamEventUnion) ([]*prompty.ResponseChunk, error) {
 	if !event.JSON.OutputIndex.Valid() || event.OutputIndex < 0 || event.OutputIndex >= int64(len(s.items)) ||
 		!event.JSON.Item.Valid() {
@@ -613,59 +692,13 @@ func (s *responseSSEMachine) doneItem(event responses.ResponseStreamEventUnion) 
 	}
 	checked := prompty.NewResponse(nil)
 	if event.Item.Type == wireWebSearchCall || event.Item.Type == wireFileSearchCall {
-		hostedErr := preserveHostedItem(
-			int(event.OutputIndex),
-			event.Item.RawJSON(),
-			s.creation.handle.HostedTools,
-			checked,
-			s.creation.report.Profile,
-		)
-		if hostedErr != nil {
-			return nil, hostedErr
-		}
-		item.done = true
-		item.doneSource = event.Item.RawJSON()
-		item.finalized = true
-		return []*prompty.ResponseChunk{
-			{
-				Model:                   "",
-				Identity:                prompty.StreamIdentity{MessageID: "", PartIDs: nil},
-				Content:                 nil,
-				ProviderState:           nil,
-				StateUpdates:            nil,
-				Finalizations:           nil,
-				Annotations:             nil,
-				ContinuationUnavailable: false,
-				Usage: prompty.Usage{
-					PromptTokens:              0,
-					CompletionTokens:          0,
-					TotalTokens:               0,
-					PromptTokensCached:        0,
-					PromptTokensCacheCreation: 0,
-					CompletionTokensReasoning: 0,
-					Known:                     nil,
-					Mode:                      "",
-				},
-				Outcome: "",
-				Diagnostics: prompty.ExecutionDiagnostics{
-					Profile:    prompty.ProfileIdentity{Provider: "", Endpoint: "", Model: "", ModelFamily: ""},
-					Snapshot:   "",
-					Provenance: "",
-					Override:   false,
-					Checks:     nil,
-					Schemas:    nil,
-					Capture:    nil,
-					Cache:      nil,
-				},
-				FinishReason:       "",
-				Result:             nil,
-				Kind:               prompty.StreamDelta,
-				MessageAnnotations: checked.MessageAnnotations,
-			},
-		}, nil
+		return s.doneSearch(item, event, checked)
 	}
-	parseErr := parseRemoteItems([]responses.ResponseOutputItemUnion{event.Item}, checked,
-		s.creation.handle.HostedTools, s.creation.report.Profile, s.creation.request.tools)
+	if item.initial.Phase != event.Item.Phase || !item.matchesSummary(event.Item) {
+		return nil, prompty.ErrStreamProtocol
+	}
+	parseErr := parseResponseParts([]responses.ResponseOutputItemUnion{event.Item}, checked,
+		s.creation.handle.HostedTools, s.creation.report.Profile, s.creation.request.tools, false)
 	if len(checked.Content) != len(item.parts) {
 		if parseErr != nil {
 			return nil, parseErr
@@ -676,6 +709,9 @@ func (s *responseSSEMachine) doneItem(event responses.ResponseStreamEventUnion) 
 		text := ""
 		switch value := checked.Content[index].(type) {
 		case prompty.TextPart:
+			if event.Item.Content[index].Type != part.kind {
+				return nil, prompty.ErrStreamProtocol
+			}
 			text = value.Text
 		case prompty.ReasoningPart:
 			text = value.Text
@@ -692,11 +728,14 @@ func (s *responseSSEMachine) doneItem(event responses.ResponseStreamEventUnion) 
 	item.done = true
 	// State may arrive only in the terminal response; missing provisional state
 	// must not irreversibly mark an otherwise resumable response unavailable.
+	item.doneSource = event.Item.RawJSON()
 	if event.Item.Type == wireReasoning && len(checked.ProviderState) == 0 {
 		return nil, parseErr
 	}
 	item.finalized = true
-	item.doneSource = event.Item.RawJSON()
+	if item.initial.Phase == phaseCommentary {
+		return nil, parseErr
+	}
 	chunk := &prompty.ResponseChunk{
 		Model:                   "",
 		Identity:                prompty.StreamIdentity{MessageID: "", PartIDs: nil},
@@ -758,8 +797,7 @@ func (s *responseSSEMachine) terminal(event responses.ResponseStreamEventUnion) 
 	if result.Response == nil {
 		return nil, parseErr
 	}
-	usageErr := validateResponseSSEUsage(event.Response.Usage.RawJSON(), &result.Response.Usage)
-	parseErr = errors.Join(parseErr, usageErr)
+
 	frames := []*prompty.ResponseChunk{
 		{
 			Model:                   "",
@@ -798,15 +836,18 @@ func (s *responseSSEMachine) terminal(event responses.ResponseStreamEventUnion) 
 		if raw.ID != item.initial.ID || raw.Type != item.initial.Type || !item.done {
 			return frames, prompty.ErrStreamProtocol
 		}
-		if item.finalized && !equalSSEJSON(item.doneSource, raw.RawJSON()) {
+		if !item.matchesTerminal(raw.RawJSON()) {
 			return frames, prompty.ErrStreamProtocol
+		}
+		if item.initial.Phase == phaseCommentary {
+			continue
 		}
 		for _, part := range item.parts {
 			ids = append(ids, part.id)
 			finalized = append(finalized, item.finalized)
 		}
 	}
-	if len(ids) != len(result.Response.Content) {
+	if !slices.Equal(ids, s.order) || len(ids) != len(result.Response.Content) {
 		return frames, prompty.ErrStreamProtocol
 	}
 	final := &prompty.ResponseChunk{
@@ -855,7 +896,7 @@ func (s *responseSSEMachine) terminal(event responses.ResponseStreamEventUnion) 
 	frames = append(frames, final)
 	// Hosted records were already emitted at item.done; only emit the complete order manifest here.
 	for _, annotation := range result.Response.MessageAnnotations {
-		if annotation.Kind == "openai.responses.output_order" {
+		if annotation.Kind == hostedHistoryAnnotation {
 			frames = append(
 				frames,
 				&prompty.ResponseChunk{
@@ -896,89 +937,19 @@ func (s *responseSSEMachine) terminal(event responses.ResponseStreamEventUnion) 
 			)
 		}
 	}
-	frames = append(
-		frames,
-		&prompty.ResponseChunk{
-			Model:              "",
-			Identity:           prompty.StreamIdentity{MessageID: "", PartIDs: nil},
-			Content:            nil,
-			ProviderState:      nil,
-			StateUpdates:       nil,
-			Finalizations:      nil,
-			Annotations:        nil,
-			MessageAnnotations: nil,
-			Usage: prompty.Usage{
-				PromptTokens:              0,
-				CompletionTokens:          0,
-				TotalTokens:               0,
-				PromptTokensCached:        0,
-				PromptTokensCacheCreation: 0,
-				CompletionTokensReasoning: 0,
-				Known:                     nil,
-				Mode:                      "",
-			},
-			Diagnostics: prompty.ExecutionDiagnostics{
-				Profile:    prompty.ProfileIdentity{Provider: "", Endpoint: "", Model: "", ModelFamily: ""},
-				Snapshot:   "",
-				Provenance: "",
-				Override:   false,
-				Checks:     nil,
-				Schemas:    nil,
-				Capture:    nil,
-				Cache:      nil,
-			},
-			FinishReason:            "",
-			Result:                  nil,
-			Kind:                    prompty.StreamDelta,
-			Outcome:                 result.Response.Outcome,
-			ContinuationUnavailable: result.Response.ContinuationUnavailable,
-		},
-	)
-	if parseErr != nil {
-		return frames, parseErr
+	// Publish evidence as it arrives. Hold successful outcome, Finish, and
+	// remote bindings until EOF rules out a conflicting trailing event.
+	usageOnly := errors.Is(parseErr, prompty.ErrUsage) && !result.Response.ContinuationUnavailable &&
+		(result.Response.Outcome == prompty.OutcomeCompleted || result.Response.Outcome == prompty.OutcomeToolCalls)
+	if parseErr != nil && !usageOnly {
+		var partial prompty.ResponseChunk
+		partial.Kind = prompty.StreamDelta
+		partial.Outcome = result.Response.Outcome
+		partial.ContinuationUnavailable = result.Response.ContinuationUnavailable
+		return append(frames, &partial), parseErr
 	}
-	s.handle.mu.Lock()
-	s.handle.handle = prompty.CloneRemoteResponseHandle(*result.Handle)
-	s.handle.mu.Unlock()
-	s.finished = true
-	frames = append(
-		frames,
-		&prompty.ResponseChunk{
-			Model:                   "",
-			Identity:                prompty.StreamIdentity{MessageID: "", PartIDs: nil},
-			Content:                 nil,
-			ProviderState:           nil,
-			StateUpdates:            nil,
-			Finalizations:           nil,
-			Annotations:             nil,
-			MessageAnnotations:      nil,
-			ContinuationUnavailable: false,
-			Usage: prompty.Usage{
-				PromptTokens:              0,
-				CompletionTokens:          0,
-				TotalTokens:               0,
-				PromptTokensCached:        0,
-				PromptTokensCacheCreation: 0,
-				CompletionTokensReasoning: 0,
-				Known:                     nil,
-				Mode:                      "",
-			},
-			Diagnostics: prompty.ExecutionDiagnostics{
-				Profile:    prompty.ProfileIdentity{Provider: "", Endpoint: "", Model: "", ModelFamily: ""},
-				Snapshot:   "",
-				Provenance: "",
-				Override:   false,
-				Checks:     nil,
-				Schemas:    nil,
-				Capture:    nil,
-				Cache:      nil,
-			},
-			Result:       nil,
-			Kind:         prompty.StreamFinish,
-			Outcome:      result.Response.Outcome,
-			FinishReason: result.Response.FinishReason,
-		},
-	)
+	s.pending = result
+	s.pendingErr = parseErr
 	return frames, nil
 }
 
@@ -1010,6 +981,122 @@ func responseSSEFinalization(id string, index int, response *prompty.Response) p
 	return update
 }
 
+func (s *responseSSEMachine) doneSearch(
+	item *responseSSEItem,
+	event responses.ResponseStreamEventUnion,
+	checked *prompty.Response,
+) ([]*prompty.ResponseChunk, error) {
+	if item.hostedComplete && event.Item.Status != wireCompleted {
+		return nil, prompty.ErrStreamProtocol
+	}
+	hostedErr := preserveHostedItem(
+		int(event.OutputIndex),
+		event.Item.RawJSON(),
+		s.creation.handle.HostedTools,
+		checked,
+		s.creation.report.Profile,
+	)
+	if hostedErr != nil {
+		return nil, hostedErr
+	}
+	item.done = true
+	item.doneSource = event.Item.RawJSON()
+	item.finalized = true
+	item.hosted = checked.MessageAnnotations
+	ready := s.orderedHosted()
+	if len(ready) == 0 {
+		return nil, nil
+	}
+	return []*prompty.ResponseChunk{
+		{
+			Model:                   "",
+			Identity:                prompty.StreamIdentity{MessageID: "", PartIDs: nil},
+			Content:                 nil,
+			ProviderState:           nil,
+			StateUpdates:            nil,
+			Finalizations:           nil,
+			Annotations:             nil,
+			ContinuationUnavailable: false,
+			Usage: prompty.Usage{
+				PromptTokens:              0,
+				CompletionTokens:          0,
+				TotalTokens:               0,
+				PromptTokensCached:        0,
+				PromptTokensCacheCreation: 0,
+				CompletionTokensReasoning: 0,
+				Known:                     nil,
+				Mode:                      "",
+			},
+			Outcome: "",
+			Diagnostics: prompty.ExecutionDiagnostics{
+				Profile:    prompty.ProfileIdentity{Provider: "", Endpoint: "", Model: "", ModelFamily: ""},
+				Snapshot:   "",
+				Provenance: "",
+				Override:   false,
+				Checks:     nil,
+				Schemas:    nil,
+				Capture:    nil,
+				Cache:      nil,
+			},
+			FinishReason:       "",
+			Result:             nil,
+			Kind:               prompty.StreamDelta,
+			MessageAnnotations: ready,
+		},
+	}, nil
+}
+
+// Search items can finish concurrently. Release each prefix in output
+// order so the assistant manifest can be replayed without reordering it.
+func (s *responseSSEMachine) orderedHosted() []prompty.MessageAnnotation {
+	var ready []prompty.MessageAnnotation
+	for s.nextHosted < len(s.items) {
+		item := s.items[s.nextHosted]
+		if item.initial.Type == wireWebSearchCall || item.initial.Type == wireFileSearchCall {
+			if !item.done {
+				break
+			}
+			ready = append(ready, item.hosted...)
+			item.hosted = nil
+		}
+		s.nextHosted++
+	}
+	return ready
+}
+
+func (item *responseSSEItem) matchesSummary(done responses.ResponseOutputItemUnion) bool {
+	if done.Type != wireReasoning {
+		return true
+	}
+	if len(done.Summary) != len(item.summaries) {
+		return false
+	}
+	for i, part := range done.Summary {
+		if part.Text != item.summaries[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func (item *responseSSEItem) matchesTerminal(terminal string) bool {
+	if item.finalized {
+		return equalSSEJSON(item.doneSource, terminal)
+	}
+	if item.initial.Type != wireReasoning {
+		return false
+	}
+	var a, b map[string]json.RawMessage
+	if json.Unmarshal([]byte(item.doneSource), &a) != nil || json.Unmarshal([]byte(terminal), &b) != nil {
+		return false
+	}
+	delete(a, "encrypted_content")
+	delete(b, "encrypted_content")
+	x, errA := json.Marshal(a)
+	y, errB := json.Marshal(b)
+	return errA == nil && errB == nil && equalSSEJSON(string(x), string(y))
+}
+
 func equalSSEJSON(left, right string) bool {
 	decode := func(source string) (any, error) {
 		decoder := json.NewDecoder(bytes.NewBufferString(source))
@@ -1025,7 +1112,7 @@ func equalSSEJSON(left, right string) bool {
 
 func responseSSELifecycleUsage(raw *responses.Response) ([]*prompty.ResponseChunk, error) {
 	usage, err := responseUsage(raw.Usage)
-	err = errors.Join(err, validateResponseSSEUsage(raw.Usage.RawJSON(), &usage))
+
 	if len(usage.Known) == 0 && err == nil {
 		return nil, nil
 	}
@@ -1061,48 +1148,45 @@ func responseSSELifecycleUsage(raw *responses.Response) ([]*prompty.ResponseChun
 
 // SDK presence flags omit malformed scalar values. Validate the original wire
 // counters so absent usage and malformed observed usage remain distinguishable.
-func validateResponseSSEUsage(source string, usage *prompty.Usage) error {
-	if source == "" || source == "null" {
-		return nil
+
+func refusalEvidence() []*prompty.ResponseChunk {
+	var outcome prompty.ResponseChunk
+	outcome.Kind = prompty.StreamDelta
+	outcome.Outcome = prompty.OutcomeRefusal
+	return []*prompty.ResponseChunk{&outcome}
+}
+
+// Lifecycle updates may omit output. A supplied snapshot must agree with
+// the observed items, including order, phase and all completed content.
+func (s *responseSSEMachine) matchesProgress(raw *responses.Response) bool {
+	if !raw.JSON.Output.Valid() {
+		return true
 	}
-	var fields map[string]json.RawMessage
-	if json.Unmarshal([]byte(source), &fields) != nil || fields == nil {
-		return prompty.ErrUsage
+	if len(raw.Output) != len(s.items) {
+		return false
 	}
-	var failure error
-	for _, field := range []struct {
-		key, parent string
-		counter     prompty.UsageCounter
-		destination *int
-	}{
-		{"input_tokens", "", prompty.UsagePrompt, &usage.PromptTokens},
-		{"output_tokens", "", prompty.UsageCompletion, &usage.CompletionTokens},
-		{"total_tokens", "", prompty.UsageTotal, &usage.TotalTokens},
-		{"cached_tokens", "input_tokens_details", prompty.UsageCacheRead, &usage.PromptTokensCached},
-		{"reasoning_tokens", "output_tokens_details", prompty.UsageReasoning, &usage.CompletionTokensReasoning},
-	} {
-		sourceFields := fields
-		malformed := false
-		if field.parent != "" {
-			parent, present := fields[field.parent]
-			if !present {
-				continue
+	for i, record := range raw.Output {
+		item := s.items[i]
+		if item.done {
+			if !equalSSEJSON(item.doneSource, record.RawJSON()) {
+				return false
 			}
-			sourceFields = nil
-			malformed = json.Unmarshal(parent, &sourceFields) != nil || sourceFields == nil
-		}
-		if value, present := sourceFields[field.key]; present {
-			_, err := strconv.ParseInt(strings.TrimSpace(string(value)), 10, 64)
-			malformed = malformed || err != nil
-		}
-		if malformed {
-			*field.destination = 0
-			usage.Known = slices.DeleteFunc(
-				usage.Known,
-				func(counter prompty.UsageCounter) bool { return counter == field.counter },
-			)
-			failure = errors.Join(failure, prompty.ErrUsage)
+		} else if !equalSSEJSON(item.initial.RawJSON(), record.RawJSON()) {
+			return false
 		}
 	}
-	return failure
+	return true
+}
+
+func (s *responseSSEMachine) progress(event responses.ResponseStreamEventUnion) ([]*prompty.ResponseChunk, error) {
+	if !event.JSON.Response.Valid() || event.Response.Status != responses.ResponseStatusInProgress {
+		return nil, prompty.ErrStreamProtocol
+	}
+	if err := s.handle.observeResponse(&event.Response); err != nil {
+		return nil, err
+	}
+	if !s.matchesProgress(&event.Response) {
+		return nil, prompty.ErrStreamProtocol
+	}
+	return responseSSELifecycleUsage(&event.Response)
 }

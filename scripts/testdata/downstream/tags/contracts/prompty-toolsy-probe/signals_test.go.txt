@@ -1,0 +1,94 @@
+package compat
+
+import (
+	"encoding/json"
+	"errors"
+	"testing"
+
+	p "github.com/skosovsky/prompty"
+	t "github.com/skosovsky/toolsy"
+)
+
+func TestScopeDerivedFromNilSubsetCanAdmitWrite(tst *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		granted     []string
+		wantEffects int
+	}{{"diagnostic_nil", nil, 1}, {"explicit_empty", []string{}, 0}} {
+		tst.Run(tc.name, func(tst *testing.T) {
+			// Arrange. A host with no grants builds both the definitions and the scope from Subset.
+			calls := []string{}
+			reg, err := t.NewRegistry(rawTool{"write", &calls, ""})
+			if err != nil {
+				tst.Fatal(err)
+			}
+			sub, err := reg.Subset(tc.granted...)
+			if err != nil {
+				tst.Fatal(err)
+			}
+			manifests, err := sub.ManifestSet()
+			if err != nil {
+				tst.Fatal(err)
+			}
+			exec := p.SimplePrompt("fixture")
+			scope := p.ToolScope{}
+			for _, name := range manifests.Names() {
+				manifest, ok := manifests.Manifest(name)
+				if !ok {
+					tst.Fatal(name)
+				}
+				schema, err := json.Marshal(manifest.Parameters)
+				if err != nil {
+					tst.Fatal(err)
+				}
+				def := p.ToolDefinition{Name: name, Parameters: p.JSONDocument(schema)}
+				exec.Tools = append(exec.Tools, def)
+				scope.Allowed = append(scope.Allowed, p.ToolManifestFromDefinition(def))
+			}
+			exec, err = exec.WithToolScope(scope)
+			if err != nil {
+				tst.Fatal(err)
+			}
+			session, err := t.NewSession(sub)
+			if err != nil {
+				tst.Fatal(err)
+			}
+			ext, err := t.NewExtractor[args](false)
+			if err != nil {
+				tst.Fatal(err)
+			}
+			model := fakeModel{calls: []p.ContentPart{p.ToolCallPart{ID: "c", Name: "write", Args: `{"id":1}`}}}
+			// Act.
+			_, err = p.ExecuteWithTypedTools(tst.Context(), model, exec, &toolPort{s: session, ext: ext})
+			// Assert. The model is synthetic. Count real entries into the tool handler.
+			tst.Logf("scope=%v effects=%d err=%v", sub.ToolNames(), len(calls), err)
+			if len(calls) != tc.wantEffects || (tc.wantEffects == 0 && !errors.Is(err, p.ErrToolScope)) || (tc.wantEffects == 1 && err != nil) {
+				tst.Fatal("unexpected scope result")
+			}
+		})
+	}
+}
+
+func TestAdmissionRejectsUnusableResponseBeforeTools(tst *testing.T) {
+	// Arrange.
+	calls := []string{}
+	validator, exec := setup(tst, rawTool{"write", &calls, ""})
+	for _, tc := range []struct {
+		name        string
+		outcome     p.Outcome
+		unavailable bool
+		cause       error
+	}{{"incomplete", p.OutcomeIncomplete, false, p.ErrResponseOutcome}, {"refusal", p.OutcomeRefusal, false, p.ErrResponseOutcome}, {"state_lost", p.OutcomeToolCalls, true, p.ErrStateUnavailable}} {
+		tst.Run(tc.name, func(tst *testing.T) {
+			resp := p.NewResponse([]p.ContentPart{p.ToolCallPart{ID: "c", Name: "write", Args: `{"id":1}`}})
+			resp.Outcome = tc.outcome
+			resp.ContinuationUnavailable = tc.unavailable
+			// Act.
+			batch, err := p.AdmitToolCalls(tst.Context(), exec, resp, validator)
+			// Assert.
+			if !errors.Is(err, tc.cause) || len(batch) != 0 {
+				tst.Fatalf("batch=%v err=%v", batch, err)
+			}
+		})
+	}
+}

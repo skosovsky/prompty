@@ -1,0 +1,8 @@
+[
+  {"text":"Invoice 01, all totals match.", "manual":false, "structured":{"review":false}, "openai":0.0, "gemini":0.0},
+  {"text":"Invoice 02, approved correction included.", "manual":false, "structured":{"review":true}, "openai":0.79, "gemini":0.64},
+  {"text":"Invoice 03, check total printed twice, amounts match.", "manual":false, "structured":{"review":false}, "openai":0.42, "gemini":0.65},
+  {"text":"Invoice 04, line item missing.", "manual":true, "structured":{"review":true}, "openai":0.80, "gemini":0.66},
+  {"text":"Invoice 05, currency mismatch.", "manual":true, "structured":{"review":true}, "openai":0.81, "gemini":0.91},
+  {"text":"Invoice 06, vendor unknown.", "manual":true, "structured":{"review":true}, "openai":0.96, "gemini":0.84}
+]

@@ -26,11 +26,23 @@ func TestResponsesCreateStreamTerminalOnlyStateWireAndExplicitReplay(t *testing.
 			t.Parallel()
 			// Arrange: the terminal payload carries state withheld from item.done.
 			events := mixedResponseSSEFixture(true)
+			// The terminal may serialize equivalent objects with a different key order.
+			last := len(events) - 1
+			events[last] = strings.NewReplacer(
+				`"id":"rs_fixture","type":"reasoning"`,
+				`"type":"reasoning","id":"rs_fixture"`,
+				`"fc_fixture",`,
+				`"fc_fixture",  `,
+				`"type":"url_citation","url":"https://example.org"`,
+				`"url":"https://example.org","type":"url_citation"`,
+				`"id":"ws_fixture","type":"web_search_call"`,
+				`"type":"web_search_call","id":"ws_fixture"`,
+			).Replace(events[last])
 			if terminalOnly {
 				events[6] = strings.ReplaceAll(events[6], `,"encrypted_content":"opaque"`, "")
 			}
 			requests := make(chan []byte, 2)
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				body, _ := io.ReadAll(r.Body)
 				requests <- body
 				if strings.Contains(string(body), `"stream":true`) {
@@ -109,7 +121,7 @@ func TestResponsesCreateStreamParentCancellationReleasesBody(t *testing.T) {
 	defer stopWaiting()
 	parent, cancel := context.WithCancel(waitCtx)
 	defer cancel()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		writeResponseSSEFixture(w, mixedResponseSSEFixture(true)[:7])
 		w.(http.Flusher).Flush()
 		<-r.Context().Done()
@@ -158,7 +170,7 @@ func TestResponsesCreateStreamMalformedUsageRetainsAcceptedPrefix(t *testing.T) 
 				events,
 				`{"type":"response.in_progress","response":{"id":"resp_fixture","model":"fixture","status":"in_progress","usage":{"input_tokens":`+counter+`,"output_tokens":3}}}`,
 			)
-			server := httptest.NewServer(
+			server := httptest.NewTLSServer(
 				http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { writeResponseSSEFixture(w, events) }),
 			)
 			defer server.Close()
@@ -200,7 +212,7 @@ func TestResponsesCreateStreamRejectsMalformedLifecycleAfterAcceptedState(t *tes
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			// Arrange: malformed native lifecycle data follows a valid state-bearing prefix.
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				writeResponseSSEFixture(w, mixedResponseSSEFixture(true)[:7])
 				_, _ = io.WriteString(w, "data: "+event+"\n\n")
 			}))
@@ -249,7 +261,7 @@ func TestResponsesCreateStreamTerminalMalformedUsage(t *testing.T) {
 		events[last],
 		"}}",
 	) + `,"usage":{"input_tokens":2,"output_tokens_details":{"reasoning_tokens":"3"}}}}`
-	server := httptest.NewServer(
+	server := httptest.NewTLSServer(
 		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { writeResponseSSEFixture(w, events) }),
 	)
 	defer server.Close()

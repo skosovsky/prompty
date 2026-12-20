@@ -15,6 +15,9 @@ import (
 func PreflightOperation(desc RuntimeDescriptor, model string, capabilities []string,
 	override *prompty.CapabilityProfile,
 ) (prompty.ExecutionDiagnostics, error) {
+	// Resource operations address the provider resource ID. The bound model
+	// selects its exact profile but does not enter a generation URL.
+	desc.ModelInPath = false
 	exec := prompty.SimplePrompt("")
 	exec.ModelOptions = &prompty.ModelOptions{
 		Temperature:      nil,
@@ -54,7 +57,7 @@ func PreflightInputOperation(
 		)
 		return report, requirementError(report)
 	}
-	checkOperationCapabilities(&report, profile, requiredCapabilities(exec, ""))
+	checkOperationCapabilities(&report, profile, mappedRequirements(desc, exec, "", &report))
 	checkInputMIME(&report, profile, exec)
 	return report, requirementError(report)
 }

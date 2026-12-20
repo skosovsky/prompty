@@ -14,6 +14,8 @@ import (
 	"github.com/skosovsky/prompty/adapter"
 )
 
+const objectType = "object"
+
 // MapSchema preserves output schema objects as native Format JSON and accepts
 // tool schemas only when every source field survives SDK serialization.
 func (*Adapter) MapSchema(request prompty.SchemaMappingRequest) (prompty.SchemaMapping, error) {
@@ -36,18 +38,27 @@ func (*Adapter) MapSchema(request prompty.SchemaMappingRequest) (prompty.SchemaM
 }
 
 func decodeToolSchema(source prompty.JSONDocument) (api.ToolFunctionParameters, error) {
-	params := api.ToolFunctionParameters{Type: "object", Properties: api.NewToolPropertiesMap()}
+	params := api.ToolFunctionParameters{Type: objectType, Properties: api.NewToolPropertiesMap()}
 	if len(source) == 0 {
 		return params, nil
 	}
 	original, err := prompty.SchemaDocumentAsMap(source)
 	if err != nil {
+		if json.Valid(source) {
+			return params, schemaLoss("", "tool schema requires a JSON object")
+		}
 		return params, fmt.Errorf("%w: %w", adapter.ErrMalformedArgs, err)
 	}
 	decoder := json.NewDecoder(bytes.NewReader(source))
 	decoder.UseNumber()
 	if decodeErr := decoder.Decode(&params); decodeErr != nil {
-		return params, fmt.Errorf("%w: tool schema: %w", adapter.ErrMalformedArgs, decodeErr)
+		pointer, _ := unsupportedShape(original, "")
+		return params, schemaLoss(pointer, "tool schema cannot be represented by the SDK")
+	}
+	// UnmarshalJSON replaces the receiver. Apply the object-only default
+	// after decoding and only when the source omits the type.
+	if _, explicit := original["type"]; !explicit {
+		params.Type = objectType
 	}
 	if params.Properties == nil {
 		params.Properties = api.NewToolPropertiesMap()
@@ -64,6 +75,41 @@ func decodeToolSchema(source prompty.JSONDocument) (api.ToolFunctionParameters, 
 		return params, schemaLoss(pointer, "tool schema field is lost or changed by SDK mapping")
 	}
 	return params, nil
+}
+
+// unsupportedShape locates valid schema forms outside ToolFunctionParameters
+// and ToolProperty after the SDK rejects the object. The root pointer covers
+// an SDK error with no narrower identifiable cause.
+func unsupportedShape(node any, pointer string) (string, bool) {
+	object, ok := node.(map[string]any)
+	if !ok {
+		return pointer, true
+	}
+	if pointer == "" {
+		if kind, exists := object["type"]; exists {
+			if _, scalar := kind.(string); !scalar {
+				return "/type", true
+			}
+		}
+	}
+	properties, _ := object["properties"].(map[string]any)
+	for _, name := range schemaKeys(properties) {
+		path := schemaFieldPointer(pointer+"/properties", name)
+		if failure, found := unsupportedShape(properties[name], path); found {
+			return failure, true
+		}
+	}
+	// The SDK only decodes anyOf as ToolProperty children below the root.
+	if pointer != "" {
+		branches, _ := object["anyOf"].([]any)
+		for i, branch := range branches {
+			path := fmt.Sprintf("%s/anyOf/%d", pointer, i)
+			if failure, found := unsupportedShape(branch, path); found {
+				return failure, true
+			}
+		}
+	}
+	return "", false
 }
 
 func schemaLoss(pointer, reason string) error {
@@ -112,7 +158,7 @@ func firstMapSchemaLoss(original, mapped map[string]any, pointer string) (string
 		if _, exists := original[key]; exists {
 			continue
 		}
-		if pointer == "" && key == "type" && value == "object" {
+		if pointer == "" && key == "type" && value == objectType {
 			continue
 		}
 		if pointer == "" && key == "properties" {

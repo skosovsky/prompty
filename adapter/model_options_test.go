@@ -68,6 +68,7 @@ func TestModelOptionsSchemaSnapshotOverrideAndWire(t *testing.T) {
 	desc.ReasoningSettings = []string{"reasoning_effort"}
 	profile := prompty.CloneCapabilityProfile(desc.Profiles[0])
 	profile.Identity.Model = "override"
+	profile.Capabilities[prompty.CapabilityReasoning] = prompty.CapabilitySupported
 	profile.ModelOptionsSchema = prompty.JSONDocument(fixtureOptionsSchema)
 	exec := prompty.SimplePrompt("fixture")
 	exec.ModelOptions = &prompty.ModelOptions{
@@ -105,6 +106,7 @@ func TestReasoningAndToolsCombinationFailsBeforeTranslation(t *testing.T) {
 	desc := fixtureDescriptor()
 	desc.ReasoningSettings = []string{"reasoning_effort"}
 	desc.Profiles[0].ModelOptionsSchema = prompty.JSONDocument(fixtureOptionsSchema)
+	desc.Profiles[0].Capabilities[prompty.CapabilityReasoning] = prompty.CapabilitySupported
 	desc.Profiles[0].ForbiddenCombinations = [][]string{{prompty.CapabilityTools, prompty.CapabilityReasoning}}
 	fixture := &checkedFixture{descriptor: desc}
 	exec := prompty.SimplePrompt("fixture")

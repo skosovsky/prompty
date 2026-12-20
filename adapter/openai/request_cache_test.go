@@ -10,9 +10,9 @@ import (
 	"sync/atomic"
 	"testing"
 
-	sdk "github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
-	"github.com/openai/openai-go/v3/responses"
+	sdk "github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
+	"github.com/openai/openai-go/v4/responses"
 	"github.com/stretchr/testify/require"
 
 	"github.com/skosovsky/prompty"
@@ -58,7 +58,7 @@ func TestRequestCacheStreamModesPreserveIntentAndUsage(t *testing.T) {
 			// Arrange.
 			var calls atomic.Int32
 			bodies := make(chan []byte, 1)
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 				calls.Add(1)
 				body, _ := io.ReadAll(request.Body)
 				bodies <- body
@@ -81,7 +81,11 @@ func TestRequestCacheStreamModesPreserveIntentAndUsage(t *testing.T) {
 				}
 			}))
 			defer server.Close()
-			client := sdk.NewClient(option.WithAPIKey("fixture"), option.WithBaseURL(server.URL))
+			client := sdk.NewClient(
+				option.WithAPIKey("fixture"),
+				option.WithHTTPClient(server.Client()),
+				option.WithBaseURL(server.URL),
+			)
 			profile := prompty.CapabilityProfile{
 				Identity:   prompty.ProfileIdentity{Provider: "openai", Endpoint: server.URL, Model: "fixture"},
 				Provenance: "actual SDK local stream fixture",
@@ -127,7 +131,7 @@ func TestRequestCacheActualSDKDispatchAndPreflight(t *testing.T) {
 			// Arrange.
 			var calls atomic.Int32
 			bodies := make(chan []byte, 3)
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 				calls.Add(1)
 				body, _ := io.ReadAll(request.Body)
 				bodies <- body
@@ -148,7 +152,11 @@ func TestRequestCacheActualSDKDispatchAndPreflight(t *testing.T) {
 			profile.Capabilities[prompty.CapabilityCacheImplicit] = prompty.CapabilitySupported
 			profile.Capabilities["cache_control:prompt_cache_key"] = prompty.CapabilitySupported
 			profile.Capabilities["cache_control:prompt_cache_retention"] = prompty.CapabilitySupported
-			client := sdk.NewClient(option.WithAPIKey("fixture"), option.WithBaseURL(server.URL+"/v1"))
+			client := sdk.NewClient(
+				option.WithAPIKey("fixture"),
+				option.WithHTTPClient(server.Client()),
+				option.WithBaseURL(server.URL+"/v1"),
+			)
 			chat := New(WithModel("fixture"), WithClient(&client), WithProfiles(server.URL+"/v1", profile))
 			remote.base.profiles[0].Capabilities = profile.Capabilities
 			exec := prompty.SimplePrompt("question")

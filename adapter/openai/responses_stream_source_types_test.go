@@ -55,7 +55,7 @@ func TestResponsesCreateStreamRejectsCoercedSourceTypes(t *testing.T) {
 			case "string sequence", "fraction sequence":
 				rawSequence = true
 			}
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				if !rawSequence {
 					writeResponseSSEFixture(w, events)
 					return

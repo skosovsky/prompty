@@ -45,7 +45,6 @@ post-publication checks are recorded separately and are not claimed above.
 
 ## Preserved histories
 
-A complete verified pre-recovery bundle is stored outside the repository at
-`/private/tmp/prompty-recovery-20261011/pre-recovery.bundle`.
+The release owner kept a verified `pre-recovery.bundle` outside the repository during recovery.
 Keep `codex/recovery-v0.16` and `codex/release-v0.16-source` for comparison, as
 requested after the original cleanup plan. Existing release tags are immutable.

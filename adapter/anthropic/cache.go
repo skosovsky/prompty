@@ -1,7 +1,7 @@
 package anthropic
 
 import (
-	"github.com/anthropics/anthropic-sdk-go"
+	"github.com/anthropics/anthropic-sdk-go/v2"
 
 	"github.com/skosovsky/prompty"
 )
@@ -57,7 +57,11 @@ func validateCacheMarkers(request *anthropic.MessageNewParams) error {
 		controls = append(controls, &request.System[i].CacheControl)
 	}
 	for _, message := range request.Messages {
-		for _, block := range message.Content {
+		content, ok := message.GetContent().AsAny().(*[]anthropic.ContentBlockParamUnion)
+		if !ok || content == nil {
+			return prompty.ErrCacheRequirement
+		}
+		for _, block := range *content {
 			if block.OfToolResult != nil {
 				for _, content := range block.OfToolResult.Content {
 					controls = append(controls, content.GetCacheControl())

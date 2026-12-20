@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 
-	"github.com/anthropics/anthropic-sdk-go"
-	"github.com/anthropics/anthropic-sdk-go/option"
+	"github.com/anthropics/anthropic-sdk-go/v2"
+	"github.com/anthropics/anthropic-sdk-go/v2/option"
 
 	"github.com/skosovsky/prompty"
 	"github.com/skosovsky/prompty/adapter"
@@ -42,18 +42,21 @@ data: {"type":"message_stop"}
 	client := adapter.NewClient(New(WithClient(&sdk), WithModel("fixture"), WithProfiles(server.URL, profile)))
 	stream := client.ExecuteStream(context.Background(), prompty.SimplePrompt("hello"), prompty.StreamNative)
 	defer stream.Close()
-	for frame, err := range stream.Events() {
-		if err != nil {
-			fmt.Println(err)
+	for _, streamErr := range stream.Events() {
+		if streamErr != nil {
 			return
 		}
-		for _, part := range frame.Content {
-			if text, ok := part.(prompty.TextPart); ok {
-				fmt.Println(text.Text)
-			}
-		}
 	}
-	fmt.Println(stream.Status().State)
+	status := stream.Status()
+	if status.State != prompty.StreamCompleted {
+		return
+	}
+	text, textErr := status.Result.CompletedText()
+	if textErr != nil {
+		return
+	}
+	fmt.Println(text)
+	fmt.Println(status.State)
 	// Output:
 	// hello
 	// completed

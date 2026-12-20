@@ -7,8 +7,8 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 
-	sdk "github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
+	sdk "github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
 
 	"github.com/skosovsky/prompty"
 )
@@ -16,7 +16,7 @@ import (
 func ExampleNewResponses() {
 	// Local SDK fixture, not a live endpoint/model guarantee.
 	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		status := "queued"
 		if calls.Add(1) > 1 {
 			status = "completed"
@@ -67,8 +67,16 @@ func ExampleNewResponses() {
 	if err != nil {
 		panic(err)
 	}
+	if completed.Handle.Status != prompty.RemoteResponseCompleted {
+		// Retain the handle for a later Get. No partial output is delivered.
+		return
+	}
 	fmt.Println(created.Handle.Status, completed.Handle.Status)
-	fmt.Println(completed.Response.Content[0].(prompty.TextPart).Text)
+	text, textErr := completed.Response.CompletedText()
+	if textErr != nil {
+		return
+	}
+	fmt.Println(text)
 	// Output:
 	// queued completed
 	// answer

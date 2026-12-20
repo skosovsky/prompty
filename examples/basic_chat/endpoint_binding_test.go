@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	anthropicsdk "github.com/anthropics/anthropic-sdk-go"
+	anthropicsdk "github.com/anthropics/anthropic-sdk-go/v2"
 	ollamasdk "github.com/ollama/ollama/api"
-	openaisdk "github.com/openai/openai-go/v3"
+	openaisdk "github.com/openai/openai-go/v4"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/genai"
 
@@ -54,6 +54,8 @@ func assertEndpointBinding[Req, Resp any](
 		describer: provider.(adapter.RuntimeDescriber), translations: 0, calls: 0}
 	client := adapter.NewClient(spy)
 	execution := prompty.SimplePrompt("fixture")
+	execution.ModelOptions = new(prompty.ModelOptions)
+	execution.ModelOptions.Model = "fixture"
 	// Act.
 	_, err := client.Execute(context.Background(), execution)
 	// Assert: endpoint knowledge is explicit; no capabilities are invented.
@@ -72,7 +74,7 @@ func assertEndpointBinding[Req, Resp any](
 	// An execution knowledge override must not manufacture the missing transport binding.
 	var override prompty.CapabilityProfile
 	override.Identity = prompty.ProfileIdentity{Provider: spy.RuntimeDescriptor().Name,
-		Endpoint: "caller.endpoint", Model: spy.RuntimeDescriptor().DefaultModel}
+		Endpoint: "caller.endpoint", Model: execution.ModelOptions.Model}
 	override.Provenance = "fixture knowledge"
 	execution.Requirements.Override = &override
 	_, err = client.Execute(context.Background(), execution)
@@ -132,4 +134,68 @@ func TestInjectedClientsRequireExplicitEndpointBinding(t *testing.T) {
 		assertEndpointBinding(t, ollamaadapter.New(ollamaadapter.WithProfiles("caller.endpoint"),
 			ollamaadapter.WithClient(new(ollamasdk.Client))), true)
 	})
+}
+
+func TestExplicitSelection(t *testing.T) {
+	t.Parallel()
+	checkSelection(
+		t,
+		openaiadapter.New(),
+		openaiadapter.New(openaiadapter.WithModel("A")),
+		func(r *openaisdk.ChatCompletionNewParams) string { return r.Model },
+	)
+	checkSelection(
+		t,
+		anthropicadapter.New(),
+		anthropicadapter.New(anthropicadapter.WithModel("A")),
+		func(r *anthropicsdk.MessageNewParams) string { return r.Model },
+	)
+	checkSelection(
+		t,
+		geminiadapter.New(),
+		geminiadapter.New(geminiadapter.WithModel("A")),
+		func(r *geminiadapter.Request) string { return r.Model },
+	)
+	checkSelection(
+		t,
+		ollamaadapter.New(),
+		ollamaadapter.New(ollamaadapter.WithModel("A")),
+		func(r *ollamasdk.ChatRequest) string { return r.Model },
+	)
+}
+
+func checkSelection[Req, Resp any](
+	t *testing.T,
+	bare, configured adapter.ProviderAdapter[Req, Resp],
+	model func(Req) string,
+) {
+	t.Helper()
+	for _, tc := range []struct {
+		provider adapter.ProviderAdapter[Req, Resp]
+		id, want string
+	}{
+		{bare, "", ""}, {bare, "A", "A"}, {configured, "", "A"}, {configured, "B", "B"}, {configured, " \t", ""},
+	} {
+		spy := &endpointBindingSpy[Req, Resp]{
+			ProviderAdapter: tc.provider,
+			describer:       tc.provider.(adapter.RuntimeDescriber),
+		}
+		exec := prompty.SimplePrompt("fixture")
+		exec.ModelOptions = new(prompty.ModelOptions)
+		exec.ModelOptions.Model = tc.id
+		req, err := tc.provider.Translate(exec)
+		_, callErr := adapter.NewClient(spy).Execute(t.Context(), exec)
+		if tc.want == "" {
+			require.Error(t, err)
+			require.Error(t, callErr)
+			require.Zero(t, spy.calls)
+			require.Zero(t, spy.translations)
+			continue
+		}
+		require.NoError(t, err)
+		require.Equal(t, tc.want, model(req))
+		require.ErrorIs(t, callErr, errBindingFixtureDispatch)
+		require.Equal(t, 1, spy.calls)
+		require.Equal(t, tc.id, exec.ModelOptions.Model)
+	}
 }

@@ -2,6 +2,8 @@ package adapter
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -66,7 +68,7 @@ func TestCheckedLoweringValidatesOriginalAndPreservesExecutionEvidence(t *testin
 	// Arrange: valid provider-schema integer violates original minimum.
 	fixture := &loweringFixture{
 		checkedFixture: &checkedFixture{descriptor: fixtureDescriptor()},
-		response:       prompty.NewResponse([]prompty.ContentPart{prompty.TextPart{Text: "1"}}),
+		response:       prompty.NewResponse([]prompty.ContentPart{prompty.TextPart{Text: "4"}}),
 	}
 	exec := prompty.SimplePrompt("fixture")
 	exec.ResponseFormat = &prompty.SchemaDefinition{
@@ -83,6 +85,7 @@ func TestCheckedLoweringValidatesOriginalAndPreservesExecutionEvidence(t *testin
 	require.ErrorIs(t, err, prompty.ErrSchemaMismatch)
 	require.NotNil(t, response)
 	require.Equal(t, 1, fixture.calls)
+	require.Equal(t, 1, fixture.translations)
 	require.JSONEq(t, `{"type":"integer"}`, string(fixture.translated))
 	require.JSONEq(t, `{"type":"integer","minimum":10}`, string(exec.ResponseFormat.Schema))
 	require.Len(t, response.Diagnostics.Schemas, 1)
@@ -92,10 +95,29 @@ func TestCheckedLoweringValidatesOriginalAndPreservesExecutionEvidence(t *testin
 	require.NotEqual(t, report.SourceDigest, report.TranslatedDigest)
 }
 
+type strictTransport struct {
+	*loweringFixture
+
+	requests int
+}
+
+func (f *strictTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	f.requests++
+	return nil, prompty.ErrSchemaUnsupported
+}
+
+func (f *strictTransport) Execute(ctx context.Context, _ *prompty.PromptExecution) (*prompty.Response, error) {
+	f.calls++
+	_, err := f.RoundTrip(httptest.NewRequestWithContext(ctx, http.MethodPost, "https://fixture.invalid/", nil))
+	return nil, err
+}
+
 func TestCheckedStrictRejectsProviderLoweringBeforeTranslation(t *testing.T) {
 	t.Parallel()
 	// Arrange.
-	fixture := &loweringFixture{checkedFixture: &checkedFixture{descriptor: fixtureDescriptor()}}
+	fixture := &strictTransport{
+		loweringFixture: &loweringFixture{checkedFixture: &checkedFixture{descriptor: fixtureDescriptor()}},
+	}
 	exec := prompty.SimplePrompt("fixture")
 	exec.ResponseFormat = &prompty.SchemaDefinition{Schema: prompty.JSONDocument(`{"type":"integer","minimum":10}`)}
 	// Act.
@@ -103,6 +125,7 @@ func TestCheckedStrictRejectsProviderLoweringBeforeTranslation(t *testing.T) {
 	// Assert.
 	require.ErrorIs(t, err, prompty.ErrSchemaUnsupported)
 	require.Zero(t, fixture.calls)
+	require.Zero(t, fixture.requests)
 	require.Zero(t, fixture.translations)
 }
 
@@ -120,4 +143,29 @@ func TestCompiledToolSchemasValidateEvenWhenOutcomeIsWrong(t *testing.T) {
 	err = prepared.validate(response)
 	// Assert.
 	require.ErrorIs(t, err, prompty.ErrSchemaMismatch)
+}
+
+func TestCompiledOutputPreservesPointerText(t *testing.T) {
+	t.Parallel()
+	// Arrange
+	exec := prompty.SimplePrompt("fixture")
+	exec.ResponseFormat = &prompty.SchemaDefinition{Schema: prompty.JSONDocument(`{"type":"integer","maximum":15}`)}
+	prepared, err := compilePreparedSchemas(&checkedFixture{}, exec, fixtureDescriptor().Profiles[0].Identity)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		part prompty.ContentPart
+		want error
+	}{
+		{&prompty.TextPart{Text: "2"}, nil},
+		{&prompty.TextPart{Text: "6"}, prompty.ErrSchemaMismatch},
+		{(*prompty.TextPart)(nil), prompty.ErrSchemaMismatch},
+		{(*prompty.ReasoningPart)(nil), prompty.ErrSchemaMismatch},
+	} {
+		// Act
+		failure := validateCompiledOutput(t.Context(), prepared.output, []prompty.ContentPart{
+			&prompty.ReasoningPart{}, prompty.TextPart{Text: "1"}, tc.part,
+		})
+		// Assert
+		require.ErrorIs(t, failure, tc.want)
+	}
 }

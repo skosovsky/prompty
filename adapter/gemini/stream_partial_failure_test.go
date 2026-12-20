@@ -59,15 +59,6 @@ func TestNativeSourceFailureRevokesEarlierExchange(t *testing.T) {
 			)
 			// Act.
 			stream := client.ExecuteStream(t.Context(), prompty.SimplePrompt("fixture"), prompty.StreamNative)
-			if final != "" {
-				// SDK-GENAI-STREAM: malformed converter shapes panic before DTO return.
-				require.Panics(t, func() {
-					for range stream.Events() {
-					}
-				})
-				require.EqualValues(t, 1, calls.Load())
-				return
-			}
 			for range stream.Events() {
 			}
 			status := stream.Status()

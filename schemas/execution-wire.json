@@ -127,7 +127,7 @@
       "additionalProperties": false,
       "properties": {
         "model": {
-          "type": "string"
+          "$ref": "https://prompty.invalid/wire-common#/$defs/modelID"
         },
         "temperature": {
           "type": "number"

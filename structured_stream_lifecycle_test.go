@@ -148,11 +148,12 @@ func structuredSingleDocumentInvoker(document string) *structuredLifecycleInvoke
 }
 
 type structuredLifecycleInvoker struct {
-	source       func(context.Context) iter.Seq2[*ResponseChunk, error]
-	stream       *Stream
-	calls        int
-	observations int
-	finalized    int
+	source            func(context.Context) iter.Seq2[*ResponseChunk, error]
+	stream            *Stream
+	calls             int
+	observations      int
+	captureContextErr error
+	finalized         int
 }
 
 func (*structuredLifecycleInvoker) Execute(context.Context, *PromptExecution) (*Response, error) {
@@ -164,7 +165,8 @@ func (i *structuredLifecycleInvoker) ExecuteStream(ctx context.Context, _ *Promp
 	i.stream = NewStream(ctx, mode, i.source, WithStreamFinalizer(func(context.Context, *Response) error {
 		i.finalized++
 		return nil
-	}), WithStreamCaptureObserver(func(context.Context, StreamStatus, error) (*CaptureReport, error) {
+	}), WithStreamCaptureObserver(func(captureCtx context.Context, _ StreamStatus, _ error) (*CaptureReport, error) {
+		i.captureContextErr = captureCtx.Err()
 		i.observations++
 		report := validFixtureCaptureReport()
 		return &report, nil
@@ -319,5 +321,7 @@ func TestStructuredLifecycleConsumerBreakRemainsCanceled(t *testing.T) {
 	require.Equal(t, StreamCanceled, invoker.stream.Status().State)
 	require.ErrorIs(t, invoker.stream.Status().Err, context.Canceled)
 	require.Equal(t, 1, invoker.observations, "consumer stop still closes capture")
+	require.Equal(t, StreamStopConsumer, invoker.stream.Status().StopReason)
+	require.NoError(t, invoker.captureContextErr)
 	require.Zero(t, invoker.finalized)
 }

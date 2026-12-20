@@ -32,20 +32,14 @@ func (a *Adapter) StreamEventsForProfile(
 	ctx context.Context, req *Request, destination prompty.ProfileIdentity,
 ) iter.Seq2[*prompty.ResponseChunk, error] {
 	return func(yield func(*prompty.ResponseChunk, error) bool) {
-		if a.client == nil {
-			yield(nil, adapter.ErrNoClient)
-			return
-		}
-		if a.responseLimit <= 0 {
-			yield(nil, prompty.ErrProviderState)
-			return
-		}
-		if req == nil {
-			yield(nil, adapter.ErrNilExecution)
+		if err := a.checkStreamRequest(req, destination); err != nil {
+			yield(nil, err)
 			return
 		}
 		request := copyNativeRequest(req)
 		state := generateStreamState{
+			allowPartial: requestsPartialArguments(request) &&
+				a.client.ClientConfig().Backend == genai.BackendVertexAI,
 			serial:           0,
 			finished:         false,
 			hasTools:         false,
@@ -56,14 +50,31 @@ func (a *Adapter) StreamEventsForProfile(
 			destination:      destination,
 			toolRefs:         make(map[string]string),
 		}
+		if err := a.authorizeGeneration(ctx, request); err != nil {
+			yield(nil, err)
+			return
+		}
+		prefix := prefixDelta(a.prefix())
+		if prefix != nil {
+			state.sourcePartSerial = len(prefix.Content)
+		}
 		for raw, sdkErr := range a.client.Models.GenerateContentStream(ctx, request.Model, request.Contents, request.Config) {
+			if prefix != nil {
+				if !yield(prefix, nil) {
+					return
+				}
+				prefix = nil
+			}
 			if sdkErr != nil {
 				yield(nil, safeObservedResponseError(ctx, sdkErr))
 				return
 			}
+			valid := !state.finished || !hasGenerationToken(raw)
+			withinLimit := a.takeToken(raw) && valid
 			payload, marshalErr := json.Marshal(raw)
-			if marshalErr != nil || len(payload) > a.responseLimit {
-				if frame := sdkUsageFailureChunk(raw); frame != nil && !yield(frame, nil) {
+			if !withinLimit || marshalErr != nil || len(payload) > a.responseLimit {
+				frame := a.failedUsageFrame(raw)
+				if frame != nil && !yield(frame, nil) {
 					return
 				}
 				yield(nil, prompty.ErrProviderState)
@@ -85,6 +96,14 @@ func (a *Adapter) StreamEventsForProfile(
 					SchemaDigests:      nil,
 				},
 			)
+			if mergeErr := a.mergeFrame(frame); mergeErr != nil {
+				if usage := a.failedUsageFrame(raw); usage != nil && !yield(usage, nil) {
+					return
+				}
+				yield(nil, errors.Join(err, mergeErr, captureErr))
+				return
+			}
+
 			if frame != nil && !yield(frame, nil) {
 				return
 			}
@@ -92,6 +111,9 @@ func (a *Adapter) StreamEventsForProfile(
 				yield(nil, err)
 				return
 			}
+		}
+		if prefix != nil && !yield(prefix, nil) {
+			return
 		}
 		// SDK-GENAI-STREAM: framing and scanner errors belong to the SDK.
 		// A clean iterator EOF still requires a terminal DTO.
@@ -121,11 +143,13 @@ func copyNativeRequest(req *Request) *Request {
 	if copyRequest.Config == nil {
 		copyRequest.Config = &genai.GenerateContentConfig{}
 	}
+	copyRequest.Config.AutomaticContinuation = new(false)
 	copyRequest.Config.HTTPOptions = noRetryHTTPOptions(copyRequest.Config.HTTPOptions)
 	return &copyRequest
 }
 
 type generateStreamState struct {
+	allowPartial     bool
 	destination      prompty.ProfileIdentity
 	toolRefs         map[string]string
 	serial           int
@@ -271,7 +295,7 @@ func (s *generateStreamState) frameSDK(
 				}
 				frame.Identity.PartIDs = append(frame.Identity.PartIDs, ref)
 			}
-			if response.FinishReason != "" {
+			if response.FinishReason != "" && response.FinishReason != string(genai.FinishReasonUnspecified) {
 				s.finished = true
 				frame.Kind, frame.FinishReason, frame.Outcome = prompty.StreamFinish, response.FinishReason, response.Outcome
 				if s.hasTools && frame.Outcome == prompty.OutcomeCompleted {
@@ -317,4 +341,24 @@ func trimFailedFrameAssociations(frame *prompty.ResponseChunk) {
 	frame.StateUpdates = slices.DeleteFunc(frame.StateUpdates, func(state prompty.PartState) bool {
 		return state.PartIndex >= count
 	})
+}
+
+func (a *Adapter) checkStreamRequest(req *Request, destination prompty.ProfileIdentity) error {
+	if a.client == nil {
+		return adapter.ErrNoClient
+	}
+	if a.responseLimit <= 0 {
+		return prompty.ErrProviderState
+	}
+	if req == nil {
+		return adapter.ErrNilExecution
+	}
+	if _, err := adapter.ResolvePathModel(req.Model, nil, a.modelCollections()); err != nil {
+		return err
+	}
+	desc := a.RuntimeDescriptor()
+	if destination.Model != req.Model || destination.Provider != desc.Name || destination.Endpoint != desc.Endpoint {
+		return adapter.ErrInvalidProfile
+	}
+	return nil
 }

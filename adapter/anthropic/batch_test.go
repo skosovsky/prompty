@@ -11,11 +11,12 @@ import (
 	"sync/atomic"
 	"testing"
 
-	sdk "github.com/anthropics/anthropic-sdk-go"
-	"github.com/anthropics/anthropic-sdk-go/option"
+	sdk "github.com/anthropics/anthropic-sdk-go/v2"
+	"github.com/anthropics/anthropic-sdk-go/v2/option"
 	"github.com/stretchr/testify/require"
 
 	"github.com/skosovsky/prompty"
+	"github.com/skosovsky/prompty/adapter"
 )
 
 func batchFixtureManager(server *httptest.Server) *MessageBatches {
@@ -98,7 +99,23 @@ func TestMessageBatchesActualSDKReverseOrderLifecycle(t *testing.T) {
 	defer server.Close()
 	manager, input := batchFixtureManager(server), batchFixtureInput()
 	// Act.
+	// A missing selection cannot upload a file or dispatch even the first item.
+	manager.base.defaultModel = ""
+	_, missingErr := manager.Submit(t.Context(), input)
+	require.ErrorIs(t, missingErr, adapter.ErrInvalidModel)
+	require.Empty(t, requests)
+	manager.base.defaultModel = "fixture"
+	// A single model cannot be restored under two inconsistent family bindings.
+	conflict := prompty.CloneCapabilityProfile(manager.base.profiles[0])
+	conflict.Identity.ModelFamily = "other"
+	input.Items[1].Execution.Requirements.Override = &conflict
+	_, scopeErr := manager.Submit(t.Context(), input)
+	require.ErrorIs(t, scopeErr, prompty.ErrBatchScope)
+	require.Empty(t, requests)
+	input.Items[1].Execution.Requirements.Override = nil
+
 	submitted, err := manager.Submit(t.Context(), input)
+	manager.base.defaultModel = "changed-after-submit"
 	require.NoError(t, err)
 	document, err := prompty.EncodeBatchHandle(*submitted.Handle)
 	require.NoError(t, err)
@@ -225,6 +242,11 @@ func TestMessageBatchesUnknownAndPreflightDoNotRetry(t *testing.T) {
 	invalid.Items[1].ID = invalid.Items[0].ID
 	// Act.
 	_, invalidErr := manager.Submit(t.Context(), invalid)
+	damaged := batchFixtureInput()
+	damaged.Items[1].AttemptID = "attempt\xff"
+	_, bindingErr := manager.Submit(t.Context(), damaged)
+	require.ErrorIs(t, bindingErr, prompty.ErrBatch)
+	require.Zero(t, calls.Load())
 	require.Zero(t, calls.Load())
 	_, err := manager.Submit(context.Background(), input)
 	// Assert.
@@ -359,6 +381,51 @@ func TestSDKMalformedBatchIdentityUnavailableCharacterization(t *testing.T) {
 	// Assert: unknown acceptance, no body recovery, no retry.
 	require.ErrorIs(t, err, prompty.ErrBatchUnknown)
 	require.True(t, result.SubmissionAttempted)
+	require.Nil(t, result.Handle)
+	require.Equal(t, int32(1), attempts.Load())
+}
+
+func TestMessageBudgetIncludesAdapterDefault(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	server := httptest.NewServer(
+		http.HandlerFunc(
+			func(w http.ResponseWriter, _ *http.Request) { calls.Add(1); w.WriteHeader(http.StatusBadRequest) },
+		),
+	)
+	defer server.Close()
+	manager, input := batchFixtureManager(server), batchFixtureInput()
+	manager.base.profiles[0].ModelOptionsSchema = prompty.JSONDocument(
+		`{"type":"object","properties":{"max_tokens":{"maximum":512}}}`,
+	)
+	exec := input.Items[0].Execution
+
+	_, syncErr := adapter.NewClient(manager.base).Execute(t.Context(), exec)
+	_, batchErr := manager.Submit(t.Context(), input)
+	control := exec.Clone()
+	control.ModelOptions = &prompty.ModelOptions{MaxTokens: new(int64(512))}
+	_, controlErr := adapter.Prepare(manager.base, control, "")
+
+	require.ErrorIs(t, syncErr, adapter.ErrCapabilityRequirement)
+	require.ErrorIs(t, batchErr, adapter.ErrCapabilityRequirement)
+	require.NoError(t, controlErr)
+	require.Nil(t, exec.ModelOptions)
+	require.Zero(t, calls.Load())
+}
+
+func TestMessageBatchesCannotUseNumericID(t *testing.T) {
+	t.Parallel()
+	var attempts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		attempts.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":42,"type":"message_batch","processing_status":"in_progress"}`)
+	}))
+	defer server.Close()
+
+	result, err := batchFixtureManager(server).Submit(t.Context(), batchFixtureInput())
+
+	require.ErrorIs(t, err, prompty.ErrBatchUnknown)
 	require.Nil(t, result.Handle)
 	require.Equal(t, int32(1), attempts.Load())
 }

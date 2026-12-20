@@ -4,9 +4,9 @@ import (
 	"context"
 	"testing"
 
-	"github.com/anthropics/anthropic-sdk-go"
+	"github.com/anthropics/anthropic-sdk-go/v2"
 	"github.com/ollama/ollama/api"
-	"github.com/openai/openai-go/v3"
+	"github.com/openai/openai-go/v4"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/genai"
 
@@ -27,14 +27,6 @@ type parsedOutcomeInvoker struct {
 func (i *parsedOutcomeInvoker) Execute(context.Context, *prompty.PromptExecution) (*prompty.Response, error) {
 	i.calls++
 	return i.response, nil
-}
-
-func (*parsedOutcomeInvoker) ExecuteStream(
-	context.Context,
-	*prompty.PromptExecution,
-	prompty.StreamMode,
-) *prompty.Stream {
-	panic("sync outcome fixture must not stream")
 }
 
 func TestParsedProviderOutcomeCannotBecomeStructuredSuccess(t *testing.T) {
@@ -112,7 +104,7 @@ func parseAnthropicOutcomeFixture(reason string) (*prompty.Response, error) {
 	var raw anthropic.Message
 	if err := raw.UnmarshalJSON(
 		[]byte(
-			`{"content":[{"type":"text","text":"{}"}],"stop_reason":"` + reason + `","usage":{"input_tokens":5,"output_tokens":2,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}`,
+			`{"id":"fixture","type":"message","role":"assistant","content":[{"type":"text","text":"{}"}],"stop_reason":"` + reason + `","usage":{"input_tokens":5,"output_tokens":2,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}`,
 		),
 	); err != nil {
 		return nil, err

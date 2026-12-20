@@ -32,6 +32,14 @@ func (t *tracingInvoker) Execute(ctx context.Context, exec *prompty.PromptExecut
 	}
 	resp, err := t.next.Execute(spanCtx, exec)
 	obs.Response, obs.Err = resp, err
+	if resp == nil {
+		// Step owns the first inspection of direct repair evidence. Walking
+		// caller-owned causes here can change whether another call is allowed.
+		switch err.(type) { //nolint:errorlint // Only exact, unwrapped failures authorize correction.
+		case *prompty.ValidationError, *prompty.ToolCallError:
+			obs.ErrorCategory = operationFailure
+		}
+	}
 	return resp, err
 }
 

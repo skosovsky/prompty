@@ -6,10 +6,11 @@ import (
 	"iter"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
-	"github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
+	"github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
 	"github.com/stretchr/testify/require"
 
 	"github.com/skosovsky/prompty"
@@ -115,7 +116,7 @@ func TestToolCallFinishWithoutCallsIsNotAnEmptySuccess(t *testing.T) {
 func TestNativeRefusalPreservesPartsAndTrailingUsage(t *testing.T) {
 	t.Parallel()
 	// Arrange: refusal starts before the finish event; null is not another refusal.
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		for _, data := range []string{
 			`{"choices":[{"index":0,"delta":{"content":"prefix","refusal":"no"}}]}`,
@@ -128,9 +129,13 @@ func TestNativeRefusalPreservesPartsAndTrailingUsage(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	sdk := openai.NewClient(option.WithBaseURL(server.URL), option.WithAPIKey("fixture"))
+	sdk := openai.NewClient(
+		option.WithHTTPClient(server.Client()),
+		option.WithBaseURL(server.URL),
+		option.WithAPIKey("fixture"),
+	)
 	native := New(WithClient(&sdk))
-	request := &openai.ChatCompletionNewParams{Model: openai.ChatModelGPT4o}
+	request := &openai.ChatCompletionNewParams{Model: openai.ChatModel("fixture-sdk")}
 	source := func(ctx context.Context) iter.Seq2[*prompty.ResponseChunk, error] {
 		return native.StreamEvents(ctx, request)
 	}
@@ -148,4 +153,45 @@ func TestNativeRefusalPreservesPartsAndTrailingUsage(t *testing.T) {
 	require.Len(t, result.Result.Annotations, 2)
 	require.Equal(t, 1, result.Result.Annotations[0].PartIndex)
 	require.Equal(t, 2, result.Result.Annotations[1].PartIndex)
+}
+
+func TestChatChoiceSourceIndex(t *testing.T) {
+	t.Parallel()
+	for _, prefix := range []string{"", `"index":null,`, `"index":"0",`, `"index":0.5,`, `"index":0,"index":0,`, `"index":1,`} {
+		// Arrange
+		var native openai.ChatCompletion
+		raw := `{"model":"fixture-sdk","choices":[{` + prefix + `"message":{"content":"ok"},"finish_reason":"stop"}]}`
+		require.NoError(t, native.UnmarshalJSON([]byte(raw)))
+		events := "data: " + strings.Replace(raw, "message", "delta", 1) + "\n\ndata: [DONE]\n\n"
+		invoker, _ := cleanupFixtureClient(strings.NewReader(events))
+
+		// Act
+		_, err := New().ParseResponse(&native)
+		stream := invoker.ExecuteStream(t.Context(), prompty.SimplePrompt("fixture"), prompty.StreamNative)
+		for range stream.Events() {
+		}
+
+		// Assert
+		require.ErrorIs(t, err, adapter.ErrInvalidResponse)
+		require.ErrorIs(t, stream.Status().Err, adapter.ErrInvalidResponse)
+	}
+}
+
+func TestMalformedChatChoicesNeverHideRefusal(t *testing.T) {
+	t.Parallel()
+	for _, frame := range []string{
+		`{"choices":[],"choices":[{"index":1,"delta":{"refusal":"stop"}}]}`,
+		`{"choices":[{"index":1,"delta":{"refusal":"stop"}}],"choices":[]}`,
+		`{"choices":{"index":1,"delta":{"refusal":"stop"}}}`,
+	} {
+		// Arrange
+		events := "data: " + frame + "\n\ndata: " + `{"choices":[{"index":0,"delta":{"content":"answer"},"finish_reason":"stop"}]}` + "\n\ndata: [DONE]\n\n"
+		invoker, _ := cleanupFixtureClient(strings.NewReader(events))
+		// Act
+		stream := invoker.ExecuteStream(t.Context(), prompty.SimplePrompt("fixture"), prompty.StreamNative)
+		for range stream.Events() {
+		}
+		// Assert
+		require.ErrorIs(t, stream.Status().Err, adapter.ErrInvalidResponse)
+	}
 }

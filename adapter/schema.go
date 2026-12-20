@@ -1,10 +1,12 @@
 package adapter
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
 	"github.com/skosovsky/prompty"
+	"github.com/skosovsky/prompty/internal/errclass"
 )
 
 type preparedSchemas struct {
@@ -79,73 +81,110 @@ func (p preparedSchemas) reports() []prompty.SchemaCompilationReport {
 }
 
 func (p preparedSchemas) validate(response *prompty.Response) error {
+	_, err := p.checkResponse(context.Background(), response)
+	return err
+}
+
+// checkResponse reports whether validation reached the final output schema.
+func (p preparedSchemas) checkResponse(ctx context.Context, response *prompty.Response) (bool, error) {
 	if p.output == nil && len(p.tools) == 0 {
-		return nil
+		return false, nil
 	}
-	if response.Outcome == prompty.OutcomeRefusal || response.Outcome == prompty.OutcomeIncomplete {
-		return &prompty.OutcomeError{Outcome: response.Outcome, FinishReason: response.FinishReason}
-	}
-	if response.Outcome == prompty.OutcomePaused {
-		// Validate any local call data, but do not claim completed output schema
-		// success or turn a valid provider pause into a failed exchange.
-		_, err := p.validateToolParts(response.Content)
-		return err
-	}
-	calls, err := p.validateToolParts(response.Content)
-	if err != nil {
-		return err
-	}
-	if response.Outcome == prompty.OutcomeToolCalls {
-		if calls == 0 {
-			return ErrInvalidResponse
+	calls, err := p.validateToolParts(ctx, response.Content)
+	if response.Outcome != prompty.OutcomeCompleted {
+		if response.Outcome == prompty.OutcomeToolCalls && calls == 0 && err == nil {
+			err = ErrInvalidResponse
 		}
-		return nil
+		if err == nil && (response.Outcome == prompty.OutcomePaused || response.Outcome == prompty.OutcomeToolCalls) {
+			return false, nil
+		}
+		// Local argument failures cannot hide the provider outcome.
+		outcome := &prompty.OutcomeError{Outcome: response.Outcome, FinishReason: response.FinishReason}
+		if err != nil {
+			return false, errclass.Collect(outcome, err)
+		}
+		return false, outcome
+	}
+	if err != nil {
+		return false, err
 	}
 	if calls != 0 {
-		return ErrInvalidResponse
+		return false, ErrInvalidResponse
 	}
 	if p.output == nil {
-		return nil
+		return false, nil
 	}
-	if response.Outcome != prompty.OutcomeCompleted {
-		return &prompty.OutcomeError{Outcome: response.Outcome, FinishReason: response.FinishReason}
-	}
-	return validateCompiledOutput(p.output, response.Content)
+	return true, validateCompiledOutput(ctx, p.output, response.Content)
 }
 
-func validateCompiledOutput(schema *prompty.CompiledProviderSchema, parts []prompty.ContentPart) error {
+func validateCompiledOutput(
+	ctx context.Context,
+	schema *prompty.CompiledProviderSchema,
+	parts []prompty.ContentPart,
+) error {
 	var text strings.Builder
 	for _, part := range parts {
-		if _, reasoning := part.(prompty.ReasoningPart); reasoning {
+		switch value := part.(type) {
+		case prompty.ReasoningPart:
 			continue
+		case *prompty.ReasoningPart:
+			if value != nil {
+				continue
+			}
+		case prompty.TextPart:
+			text.WriteString(value.Text)
+			continue
+		case *prompty.TextPart:
+			if value != nil {
+				text.WriteString(value.Text)
+				continue
+			}
 		}
-		t, ok := part.(prompty.TextPart)
-		if !ok {
-			return fmt.Errorf("%w: non-text structured output", prompty.ErrSchemaMismatch)
-		}
-		text.WriteString(t.Text)
+		return fmt.Errorf("%w: non-text structured output", prompty.ErrSchemaMismatch)
 	}
-	if strings.TrimSpace(text.String()) == "" {
+	if text.Len() == 0 {
 		return prompty.ErrEmptyTextResponse
 	}
-	return schema.ValidateOriginal(prompty.JSONDocument(text.String()))
+	raw := prompty.JSONDocument(text.String())
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return schema.ValidateOriginal(raw)
 }
 
-func (p preparedSchemas) validateToolParts(parts []prompty.ContentPart) (int, error) {
+func (p preparedSchemas) validateToolParts(ctx context.Context, parts []prompty.ContentPart) (int, error) {
 	count := 0
+	var failures []error
 	for _, part := range parts {
-		call, ok := part.(prompty.ToolCallPart)
-		if !ok {
+		var call prompty.ToolCallPart
+		switch value := part.(type) {
+		case prompty.ToolCallPart:
+			call = value
+		case *prompty.ToolCallPart:
+			if value == nil {
+				failures = append(failures, ErrInvalidResponse)
+				continue
+			}
+			call = *value
+		default:
 			continue
 		}
 		count++
 		schema := p.tools[call.Name]
 		if schema == nil {
-			return count, fmt.Errorf("%w: response tool has no compiled execution schema", prompty.ErrSchemaMismatch)
+			failures = append(
+				failures,
+				fmt.Errorf("%w: response tool has no compiled execution schema", prompty.ErrSchemaMismatch),
+			)
+			continue
 		}
-		if err := schema.ValidateOriginal(prompty.JSONDocument(call.Args)); err != nil {
-			return count, err
+		raw := prompty.JSONDocument(call.Args)
+		if err := ctx.Err(); err != nil {
+			return count, errclass.Collect(errclass.Collect(failures...), err)
+		}
+		if err := schema.ValidateOriginal(raw); err != nil {
+			failures = append(failures, err)
 		}
 	}
-	return count, nil
+	return count, errclass.Collect(failures...)
 }

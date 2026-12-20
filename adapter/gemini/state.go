@@ -21,20 +21,36 @@ func (a *Adapter) ParseResponseForProfile(
 	raw *genai.GenerateContentResponse,
 	destination prompty.ProfileIdentity,
 ) (*prompty.Response, error) {
+	if a.exchange != nil && a.exchange.sdkFailure != nil {
+		return a.failedGeneration(raw), a.exchange.sdkFailure
+	}
 	if raw != nil {
 		encoded, err := json.Marshal(raw)
 		if err != nil {
 			// Preserve safe domain validation categories without retaining marshal causes.
 			_, parseErr := parseGeminiResponse(raw, destination, 0)
-			return sdkUsageFailure(raw), errors.Join(prompty.ErrProviderState, parseErr)
+			return a.failedGeneration(raw), errors.Join(prompty.ErrProviderState, parseErr)
 		}
 		if a.responseLimit <= 0 || len(encoded) > a.responseLimit {
-			return sdkUsageFailure(raw), prompty.ErrProviderState
+			return a.failedGeneration(raw), prompty.ErrProviderState
 		}
 	}
 	response, err := parseGeminiResponse(raw, destination, 0)
+	if response != nil && len(response.ProviderState) > 0 {
+		if scopeErr := prompty.ValidatePartAssociations(
+			response.Content,
+			response.ProviderState,
+			response.Annotations,
+		); scopeErr != nil {
+			return a.failedGeneration(raw), errors.Join(err, scopeErr)
+		}
+	}
 	if err != nil && response == nil {
-		response = sdkUsageFailure(raw)
+		response = a.failedGeneration(raw)
+	} else if response != nil {
+		if mergeErr := a.mergeGeneration(response); mergeErr != nil {
+			return a.failedGeneration(raw), errors.Join(err, mergeErr)
+		}
 	}
 	return response, err
 }
@@ -70,9 +86,9 @@ func parseGeminiResponse(
 				Usage:        geminiUsage(raw),
 			}, nil
 		}
-		return nil, adapter.ErrEmptyResponse
+		return nil, errors.Join(adapter.ErrEmptyResponse, prompty.ErrProviderState)
 	}
-	if len(raw.Candidates) != 1 || raw.Candidates[0] == nil {
+	if invalidCandidate(raw) {
 		return nil, adapter.ErrInvalidResponse
 	}
 	candidate := raw.Candidates[0]
@@ -103,8 +119,12 @@ func parseGeminiResponse(
 		FinishReason: string(candidate.FinishReason),
 		Usage:        geminiUsage(raw),
 	}
+	response.ContinuationUnavailable = candidate.FinishReason == genai.FinishReasonContinuation
 	if candidate.Content != nil {
 		for _, part := range candidate.Content.Parts {
+			if isEmptyGeminiPart(part) {
+				continue
+			}
 			if sourceErr := validateGeminiSDKPartArguments(part); sourceErr != nil {
 				return partialGeminiFailure(response, sourceErr)
 			}
@@ -165,7 +185,7 @@ func parseGeminiResponse(
 		kind     string
 		metadata any
 	}{
-		{"candidate_citation_metadata", candidate.CitationMetadata}, {"candidate_grounding_metadata", candidate.GroundingMetadata},
+		{citationAnnotation, candidate.CitationMetadata}, {groundingAnnotation, candidate.GroundingMetadata},
 	} {
 		if reflect.ValueOf(annotation.metadata).IsNil() {
 			continue
@@ -238,6 +258,15 @@ func isEmptyGeminiPart(part *genai.Part) bool {
 	return reflect.DeepEqual(part, &genai.Part{})
 }
 
+// A signature authenticates no particular content variant. Only a genuinely
+// empty signed part can project to an empty reasoning marker.
+func unsupportedGeminiPart(part *genai.Part) bool {
+	return part.CodeExecutionResult != nil || part.ExecutableCode != nil || part.FunctionResponse != nil ||
+		part.MediaResolution != nil || part.VideoMetadata != nil || part.ToolCall != nil || part.ToolResponse != nil ||
+		part.PartMetadata != nil || part.AudioTranscription != nil || part.MediaProcessing != "" ||
+		part.SpeechMetadata != nil || part.DocumentMetadata != nil || part.SpreadsheetMetadata != nil || part.AudioMetadata != nil || part.ImageMetadata != nil
+}
+
 func validateGeminiPartShape(part *genai.Part) error {
 	variants := 0
 	for _, present := range []bool{part.FunctionCall != nil, part.InlineData != nil, part.FileData != nil,
@@ -249,11 +278,10 @@ func validateGeminiPartShape(part *genai.Part) error {
 	if variants > 1 {
 		return adapter.ErrInvalidResponse
 	}
-	if part.CodeExecutionResult != nil || part.ExecutableCode != nil || part.FunctionResponse != nil ||
-		part.MediaResolution != nil || part.VideoMetadata != nil {
+	if unsupportedGeminiPart(part) {
 		return adapter.ErrUnsupportedContentType
 	}
-	if part.FunctionCall != nil && (len(part.FunctionCall.PartialArgs) != 0 || part.FunctionCall.WillContinue != nil) {
+	if part.FunctionCall != nil && (part.FunctionCall.PartialArgs != nil || part.FunctionCall.WillContinue != nil) {
 		return adapter.ErrUnsupportedContentType
 	}
 	if (part.InlineData != nil && part.InlineData.DisplayName != "") ||
@@ -279,9 +307,9 @@ func geminiOutcome(reason genai.FinishReason) prompty.Outcome {
 		return prompty.OutcomeCompleted
 	case genai.FinishReasonSafety, genai.FinishReasonRecitation, genai.FinishReasonBlocklist,
 		genai.FinishReasonProhibitedContent, genai.FinishReasonSPII, genai.FinishReasonImageSafety,
-		genai.FinishReasonImageProhibitedContent:
+		genai.FinishReasonImageProhibitedContent, genai.FinishReasonModelArmor, genai.FinishReasonEscalation, genai.FinishReasonPupLimitedDisabled:
 		return prompty.OutcomeRefusal
-	case genai.FinishReasonUnspecified,
+	case genai.FinishReasonMissingThoughtSignature, genai.FinishReasonMalformedResponse, genai.FinishReasonUnspecified,
 		genai.FinishReasonMaxTokens,
 		genai.FinishReasonLanguage,
 		genai.FinishReasonOther,
@@ -540,4 +568,9 @@ func validateGeminiContentRole(content *genai.Content) error {
 		return adapter.ErrInvalidResponse
 	}
 	return nil
+}
+
+func invalidCandidate(raw *genai.GenerateContentResponse) bool {
+	return len(raw.Candidates) != 1 || !validGenerationCandidate(raw.Candidates[0]) || raw.Candidates[0].Index != 0 ||
+		raw.PromptFeedback != nil && raw.PromptFeedback.BlockReason != ""
 }

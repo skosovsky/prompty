@@ -40,8 +40,11 @@ func TestCheckedJSONDecodeFailureKeepsResultAcrossModes(t *testing.T) {
 			require.Equal(t, []prompty.ContentPart{prompty.TextPart{Text: `{"value":}`}}, response.Content)
 			require.Len(t, response.Diagnostics.Schemas, 1)
 			require.Equal(t, 1, fixture.calls)
-			require.Equal(t, captureErrorParse, captureStreamErrorKind(err))
-			require.Equal(t, captureErrorParse, captureStreamErrorKind(&prompty.ValidationError{Err: err}))
+			for _, cause := range []error{err, &prompty.ValidationError{Err: err}} {
+				kind, failed := captureStreamErrorKind(cause)
+				require.False(t, failed)
+				require.Equal(t, captureErrorParse, kind)
+			}
 		})
 	}
 }

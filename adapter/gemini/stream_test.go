@@ -21,6 +21,16 @@ import (
 
 func geminiNativeFixture(t *testing.T, events ...string) (prompty.Invoker, *atomic.Int32) {
 	t.Helper()
+	return sdkNativeFixture(t, genai.BackendGeminiAPI, events...)
+}
+
+func vertexPartialFixture(t *testing.T, events ...string) (prompty.Invoker, *atomic.Int32) {
+	t.Helper()
+	return sdkNativeFixture(t, genai.BackendVertexAI, events...)
+}
+
+func sdkNativeFixture(t *testing.T, backend genai.Backend, events ...string) (prompty.Invoker, *atomic.Int32) {
+	t.Helper()
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		calls.Add(1)
@@ -31,7 +41,7 @@ func geminiNativeFixture(t *testing.T, events ...string) (prompty.Invoker, *atom
 	}))
 	t.Cleanup(server.Close)
 	sdk, err := genai.NewClient(t.Context(), &genai.ClientConfig{
-		APIKey: "fixture", Backend: genai.BackendGeminiAPI, HTTPClient: server.Client(),
+		APIKey: "fixture", Backend: backend, HTTPClient: server.Client(),
 		HTTPOptions: genai.HTTPOptions{BaseURL: server.URL, APIVersion: "v1beta"},
 	})
 	require.NoError(t, err)
@@ -42,10 +52,19 @@ func geminiNativeFixture(t *testing.T, events ...string) (prompty.Invoker, *atom
 			Model:       "fixture",
 			ModelFamily: "fixture-family",
 		},
-		Provenance:   "local SSE fixture, not live conformance",
-		Capabilities: map[string]prompty.CapabilitySupport{prompty.CapabilityNativeStream: prompty.CapabilitySupported},
+		Provenance: "local SSE fixture, not live conformance",
+		Capabilities: map[string]prompty.CapabilitySupport{
+			prompty.CapabilityTools:        prompty.CapabilitySupported,
+			prompty.CapabilityNativeStream: prompty.CapabilitySupported,
+		},
 	}
-	return adapter.NewClient(New(WithClient(sdk), WithModel("fixture"), WithProfiles(server.URL, profile))), &calls
+	if backend == genai.BackendVertexAI {
+		profile.Identity.Endpoint = "vertex+" + server.URL
+		profile.Capabilities[CapabilityIncrementalToolArguments] = prompty.CapabilitySupported
+	}
+	return adapter.NewClient(
+		New(WithClient(sdk), WithModel("fixture"), WithProfiles(profile.Identity.Endpoint, profile)),
+	), &calls
 }
 
 func TestNativePartsExactStateAndLateUsage(t *testing.T) {
@@ -88,7 +107,6 @@ func TestNativePartsExactStateAndLateUsage(t *testing.T) {
 	require.Equal(t, status.Result.ProviderState, restored.ProviderState)
 }
 
-//nolint:gocognit // Keep SDK malformed-shape characterizations next to their retained-prefix assertions.
 func TestNativeFaultsRetainAcceptedPartial(t *testing.T) {
 	t.Parallel()
 	for _, last := range []string{
@@ -108,7 +126,7 @@ func TestNativeFaultsRetainAcceptedPartial(t *testing.T) {
 			client, calls := geminiNativeFixture(t, events...)
 			// Act.
 			stream := client.ExecuteStream(t.Context(), prompty.SimplePrompt("fixture"), prompty.StreamNative)
-			if last == `{"candidates":[null]}` || last == `{"candidates":"private-malformed"}` {
+			if last == `{"candidates":"private-malformed"}` {
 				require.Panics(t, func() {
 					for range stream.Events() {
 					}

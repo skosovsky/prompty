@@ -2,7 +2,10 @@ package adapter
 
 import (
 	"context"
+	"slices"
 	"testing"
+
+	"github.com/skosovsky/prompty/localtools"
 
 	"github.com/stretchr/testify/require"
 
@@ -27,11 +30,11 @@ func TestHighLevelHelpersRetainCheckedPreflightThroughCustomWrapper(t *testing.T
 			return err
 		}},
 		{"typed tools", func(ctx context.Context, invoker prompty.Invoker, exec *prompty.PromptExecution) error {
-			_, err := prompty.ExecuteWithTypedTools(ctx, invoker, exec, prompty.NewTypedToolRegistry())
+			_, err := localtools.ExecuteWithTypedTools(ctx, invoker, exec, localtools.NewTypedToolRegistry())
 			return err
 		}},
 		{"tool validation", func(ctx context.Context, invoker prompty.Invoker, exec *prompty.PromptExecution) error {
-			_, err := prompty.ExecuteWithTypedTools(ctx, invoker, exec, prompty.NewTypedToolRegistry())
+			_, err := localtools.ExecuteWithTypedTools(ctx, invoker, exec, localtools.NewTypedToolRegistry())
 			return err
 		}},
 		{"structured native", func(ctx context.Context, invoker prompty.Invoker, exec *prompty.PromptExecution) error {
@@ -97,4 +100,164 @@ func runtimeFixtureSuffix(runtime bool) string {
 		return "/runtime"
 	}
 	return "/client"
+}
+
+type defaultOptionsFixture struct{ *checkedFixture }
+
+func (*defaultOptionsFixture) SupportsToolNameCorrelation() bool { return true }
+
+func (f *defaultOptionsFixture) Execute(context.Context, *prompty.PromptExecution) (*prompty.Response, error) {
+	f.calls++
+	result := prompty.NewResponse([]prompty.ContentPart{prompty.ToolCallPart{Name: "lookup", Args: "{}"}})
+	result.Outcome = prompty.OutcomeToolCalls
+	return result, nil
+}
+
+func TestNameCorrelationUsesEffectiveModelOptions(t *testing.T) {
+	t.Parallel()
+	// Arrange
+	desc := fixtureDescriptor()
+	desc.DefaultMaxTokens = 64
+	profile := &desc.Profiles[0]
+	profile.Capabilities[prompty.CapabilityToolNameCorrelation] = prompty.CapabilitySupported
+	profile.ModelOptionsSchema = prompty.JSONDocument(
+		`{"type":"object","required":["max_tokens"],"properties":{"max_tokens":{"const":64}}}`,
+	)
+	fixture := &defaultOptionsFixture{&checkedFixture{descriptor: desc}}
+	calls := 0
+	registry := localtools.NewTypedToolRegistry()
+	fn, err := localtools.NewTypedTool(
+		"lookup",
+		func(context.Context, struct{}) (int, error) { calls++; return calls, nil },
+	)
+	require.NoError(t, err)
+	require.NoError(t, localtools.RegisterTool(registry, fn))
+	exec := prompty.SimplePrompt("fixture")
+	exec.Tools = registry.Definitions()
+	exec.Requirements.Capabilities = []string{prompty.CapabilityToolNameCorrelation}
+	exec.Requirements.Override = profile
+	// Act
+	history, err := localtools.ExecuteWithTypedTools(t.Context(), NewClient(fixture), exec, registry)
+	// Assert
+	require.NoError(t, err)
+	require.Equal(t, 1, fixture.calls)
+	require.Equal(t, 1, calls)
+	require.Len(t, history.Messages, 3)
+}
+
+func TestNameCorrelationOverlappingChecks(t *testing.T) {
+	t.Parallel()
+	for _, key := range []string{"model_options", "output_mime:text/plain", "input_mime:image/jpeg"} {
+		t.Run(key, func(t *testing.T) {
+			t.Parallel()
+			// Arrange
+			desc := fixtureDescriptor()
+			profile := &desc.Profiles[0]
+			profile.Capabilities[prompty.CapabilityToolNameCorrelation] = prompty.CapabilitySupported
+			profile.Capabilities[key] = prompty.CapabilitySupported
+			registry := localtools.NewTypedToolRegistry()
+			called := 0
+			tool, err := localtools.NewTypedTool(
+				"lookup",
+				func(context.Context, struct{}) (int, error) { called++; return called, nil },
+			)
+			require.NoError(t, err)
+			require.NoError(t, localtools.RegisterTool(registry, tool))
+			exec := prompty.SimplePrompt("fixture")
+			exec.Tools = registry.Definitions()
+			exec.Requirements.Capabilities = []string{prompty.CapabilityToolNameCorrelation, key}
+			exec.Requirements.Override = profile
+			switch key {
+			case "model_options":
+				profile.ModelOptionsSchema = prompty.JSONDocument(`{"type":"object"}`)
+			case "output_mime:text/plain":
+				profile.OutputMIME = []string{"text/plain"}
+				exec.Requirements.OutputMIME = []string{"text/plain"}
+			case "input_mime:image/jpeg":
+				profile.InputMIME = []string{"image/jpeg"}
+				exec.Messages[0].Content = []prompty.ContentPart{
+					prompty.MediaPart{MediaType: "image", MIMEType: "image/jpeg", Data: []byte{1}},
+				}
+			}
+			fixture := &defaultOptionsFixture{&checkedFixture{descriptor: desc}}
+			report, err := Preflight(desc, exec, "", false)
+			require.NoError(t, err)
+			partial := prompty.NewResponse([]prompty.ContentPart{prompty.ToolCallPart{Name: "lookup", Args: "{}"}})
+			partial.Diagnostics = report
+			for i, check := range report.Checks {
+				if check.Requirement == key {
+					partial.Diagnostics.Checks = slices.Delete(slices.Clone(report.Checks), i, i+1)
+					break
+				}
+			}
+			// Act
+			resolved := *exec
+			resolved.Requirements.Override = nil
+			complete := *partial
+			complete.Diagnostics = report
+			admitted, resolvedErr := prompty.AdmitToolCalls(t.Context(), &resolved, &complete, registry)
+			blocked, missing := prompty.AdmitToolCalls(t.Context(), exec, partial, registry)
+			history, err := localtools.ExecuteWithTypedTools(t.Context(), NewClient(fixture), exec, registry)
+			// Assert
+			require.NoError(t, resolvedErr)
+			require.Len(t, admitted, 1)
+			require.ErrorIs(t, missing, prompty.ErrToolScope)
+			require.Nil(t, blocked)
+			require.NoError(t, err)
+			require.NotNil(t, history)
+			require.Equal(t, 1, called)
+			require.Equal(t, 1, fixture.calls)
+		})
+	}
+}
+
+func TestInferredConstraintsAreNotCapabilities(t *testing.T) {
+	t.Parallel()
+	for _, key := range []string{"model_options", "output_mime:application/json"} {
+		t.Run(key, func(t *testing.T) {
+			t.Parallel()
+			// Arrange
+			desc := fixtureDescriptor()
+			desc.StructuredOutputMIME = "application/json"
+			profile := &desc.Profiles[0]
+			profile.OutputMIME = []string{desc.StructuredOutputMIME}
+			profile.ModelOptionsSchema = prompty.JSONDocument("true")
+			profile.Capabilities[prompty.CapabilityToolNameCorrelation] = prompty.CapabilitySupported
+			profile.Capabilities[key] = prompty.CapabilitySupported
+			profile.ForbiddenCombinations = [][]string{{prompty.CapabilityTools, key}}
+			registry := localtools.NewTypedToolRegistry()
+			called := 0
+			tool, err := localtools.NewTypedTool(
+				"lookup",
+				func(context.Context, struct{}) (int, error) { called++; return called, nil },
+			)
+			require.NoError(t, err)
+			require.NoError(t, localtools.RegisterTool(registry, tool))
+			exec := prompty.SimplePrompt("fixture")
+			exec.Tools = registry.Definitions()
+			exec.Requirements.Capabilities = []string{prompty.CapabilityToolNameCorrelation}
+			exec.Requirements.Override = profile
+			exec.ResponseFormat = &prompty.SchemaDefinition{
+				Name:   "obj",
+				Schema: prompty.JSONDocument(`{"type":"object"}`),
+			}
+			fixture := &defaultOptionsFixture{&checkedFixture{descriptor: desc}}
+			resp := prompty.NewResponse([]prompty.ContentPart{prompty.ToolCallPart{Name: "lookup", Args: "{}"}})
+			resp.Diagnostics, err = Preflight(desc, exec, "", false)
+			require.NoError(t, err)
+			extra := *exec
+			extra.Requirements.Override = nil
+			extra.Requirements.Capabilities = []string{prompty.CapabilityToolNameCorrelation, key}
+			// Act
+			history, runErr := localtools.ExecuteWithTypedTools(t.Context(), NewClient(fixture), exec, registry)
+			calls, admitErr := prompty.AdmitToolCalls(t.Context(), &extra, resp, registry)
+			// Assert
+			require.NoError(t, runErr)
+			require.NotNil(t, history)
+			require.Equal(t, 1, called)
+			require.Equal(t, 1, fixture.calls)
+			require.ErrorIs(t, admitErr, prompty.ErrToolScope)
+			require.Nil(t, calls)
+		})
+	}
 }

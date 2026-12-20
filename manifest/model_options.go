@@ -1,7 +1,8 @@
 package manifest
 
 import (
-	"encoding/json"
+	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"sort"
 
@@ -30,6 +31,11 @@ func DecodeModelOptions(raw map[string]any) (*prompty.ModelOptions, error) {
 		}
 	}
 
+	if value, present := raw["model"]; present {
+		if _, ok := value.(string); !ok {
+			return nil, errors.New("manifest: expected model string")
+		}
+	}
 	data, err := json.Marshal(raw)
 	if err != nil {
 		return nil, err

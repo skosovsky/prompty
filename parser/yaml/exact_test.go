@@ -6,7 +6,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	yamlv3 "gopkg.in/yaml.v3"
+	yamlv4 "go.yaml.in/yaml/v4"
 
 	"github.com/skosovsky/prompty"
 	"github.com/skosovsky/prompty/manifest"
@@ -37,12 +37,24 @@ func TestYAMLNumberTokensAvoidResolverOverflow(t *testing.T) {
 		{"99999999999999999999999999999999999999999999999999999999999999", "99999999999999999999999999999999999999999999999999999999999999"},
 	} {
 		var value exactMap
-		require.NoError(t, yamlv3.Unmarshal([]byte("value: "+test.source), &value))
+		require.NoError(t, yamlv4.Unmarshal([]byte("value: "+test.source), &value))
 		require.Equal(t, json.Number(test.expected), value["value"])
 	}
 	for _, source := range []string{`value: "1e1000"`, `value: !!str 1e1000`} {
 		var value exactMap
-		require.NoError(t, yamlv3.Unmarshal([]byte(source), &value))
+		require.NoError(t, yamlv4.Unmarshal([]byte(source), &value))
 		require.Equal(t, "1e1000", value["value"])
 	}
+}
+
+func TestExactValueRejectsYAMLStream(t *testing.T) {
+	// Arrange.
+	node := &yamlv4.Node{Kind: yamlv4.StreamNode, Line: 3}
+
+	// Act.
+	value, err := exactYAMLValue(node, make(map[*yamlv4.Node]bool))
+
+	// Assert.
+	require.Nil(t, value)
+	require.ErrorContains(t, err, "line 3: unsupported YAML node")
 }

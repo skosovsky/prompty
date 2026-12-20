@@ -3,7 +3,7 @@ package openai
 import (
 	"net/http"
 
-	"github.com/openai/openai-go/v3/option"
+	"github.com/openai/openai-go/v4/option"
 )
 
 // responseSSESource observes HTTP metadata without consuming or replacing the

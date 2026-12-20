@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	sdk "github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
+	sdk "github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
 	"github.com/stretchr/testify/require"
 
 	"github.com/skosovsky/prompty"
@@ -24,7 +24,7 @@ func TestBatchesActiveInterruptionAndUnknownCancel(t *testing.T) {
 			t.Run(operation+"/"+map[bool]string{false: "cancel", true: "deadline"}[deadline], func(t *testing.T) {
 				t.Parallel()
 				// Arrange: actual SDK upload/create first establishes immutable lineage.
-				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+				server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 					if request.URL.Path == "/v1/files" {
 						writeBatchUploadFixture(w)
 						return

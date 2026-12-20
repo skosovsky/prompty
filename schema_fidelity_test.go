@@ -22,8 +22,6 @@ func TestExplicitMalformedSchemaNeverFallsBack(t *testing.T) {
 	t.Parallel()
 	_, err := ExtractSchema(malformedSchemaDTO{})
 	require.Error(t, err)
-	_, err = NewTypedTool("count", func(_ context.Context, _ malformedSchemaDTO) (string, error) { return "", nil })
-	require.Error(t, err)
 	template, err := NewChatPromptTemplate([]MessageTemplate{{Role: RoleUser, Content: TextContent("fixture")}})
 	require.NoError(t, err)
 	plan, err := WithResponseFormatFromStruct[malformedSchemaDTO](NewRenderPlan(template))
@@ -122,9 +120,6 @@ func TestStructuredDynamicOutputAndToolDecodePreserveNumbers(t *testing.T) {
 		[]any{json.Number("-9007199254740993"), json.Number("0.123456789012345678901")},
 		(*value)["nested"],
 	)
-	decoded, err := DecodeToolArgs[map[string]any](document)
-	require.NoError(t, err)
-	require.Equal(t, *value, decoded)
 }
 
 type exactRuntimeRegistry struct{ recipeTestRegistry }
@@ -322,9 +317,7 @@ func TestReflectionRejectsFieldProviderStringProjection(t *testing.T) {
 		_, err := ExtractSchema(value)
 		require.ErrorIs(t, err, ErrSchemaUnsupported)
 	}
-	_, err := NewTypedTool("count", func(_ context.Context, _ payload) (string, error) { return "", nil })
-	require.ErrorIs(t, err, ErrSchemaUnsupported)
-	_, err = ResponseFormatFromStruct[payload]()
+	_, err := ResponseFormatFromStruct[payload]()
 	require.ErrorIs(t, err, ErrSchemaUnsupported)
 }
 

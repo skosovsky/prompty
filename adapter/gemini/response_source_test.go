@@ -72,6 +72,7 @@ func checkActualSignedIngress(t *testing.T, args string, mode prompty.StreamMode
 		Identity:   identity,
 		Provenance: "local SDK ingress fixture, not live evidence",
 		Capabilities: map[string]prompty.CapabilitySupport{
+			prompty.CapabilityTools:               prompty.CapabilitySupported,
 			prompty.CapabilityProviderState:       prompty.CapabilitySupported,
 			prompty.CapabilityNativeStream:        prompty.CapabilitySupported,
 			prompty.CapabilityToolNameCorrelation: prompty.CapabilitySupported,
@@ -146,7 +147,7 @@ func TestRawSignedFiniteFloatDTOIsSDKRepresentation(t *testing.T) {
 		},
 	}, FinishReason: genai.FinishReasonStop}}}
 	// Act.
-	response, err := New().ParseResponse(raw)
+	response, err := New().ParseResponseForProfile(raw, prompty.ProfileIdentity{Provider: "gemini", Endpoint: "https://fixture.invalid", Model: "fixture"})
 	// Assert: canonical state describes the SDK value.
 	require.NoError(t, err)
 	require.Len(t, response.ProviderState, 1)

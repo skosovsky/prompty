@@ -71,7 +71,7 @@ func TestGeneratedConsumerPreservesPresence(t *testing.T) {
 			filepath.Join(directory, "go.mod"),
 			[]byte(
 				fmt.Sprintf(
-					"module consumer\n\ngo 1.27.1\n\nrequire github.com/skosovsky/prompty v0.0.0\nreplace github.com/skosovsky/prompty => %s\n",
+					"module consumer\n\ngo 1.27.5\n\nrequire github.com/skosovsky/prompty v0.17.3\nreplace github.com/skosovsky/prompty => %s\n",
 					fmt.Sprintf("%q", root),
 				),
 			),
@@ -119,12 +119,13 @@ func TestPresence(t *testing.T){
 }
 `), 0600))
 	// Act: build and execute the generated consumer.
-	command := exec.Command("go", "test", "./...")
+	command := exec.CommandContext(t.Context(), "python3", filepath.Join(root, "scripts/check.py"), "test", ".")
 	command.Dir = directory
 	command.Env = append(os.Environ(), "GOWORK="+workspacePath)
 	output, err := command.CombinedOutput()
 	// Assert: source-valid presence survives decode, typed validation and remarshal.
 	require.NoError(t, err, string(output)+"\n"+strings.Join(lines, "\n"))
+	t.Logf("standalone presence exit 0\n%s", output)
 }
 
 func TestGeneratorRejectsUnrepresentableObjectContracts(t *testing.T) {

@@ -35,48 +35,63 @@ if [[ -n "$report" ]]; then
 fi
 stage=$(mktemp -d "${TMPDIR:-/tmp}/prompty-host-dispatch.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
-export GOWORK=off
-# Keep any toolchain selection consistent when moving outside the repository.
-toolchain=$(cd "$root" && go list -m -f '{{.GoVersion}}')
-export GOTOOLCHAIN="go${toolchain}+auto"
-mkdir -p "$stage/examples"
-cp -R "$root/examples/host_dispatch" "$stage/examples/host_dispatch"
-example="$stage/examples/host_dispatch"
+export GOWORK=off GOENV=off GOFLAGS=''
+export GOTOOLCHAIN=$(cd "$root" && go env GOVERSION)
 run() { printf '+'; printf ' %q' "$@"; printf '\n'; "$@"; }
-cd "$example"
-for path in github.com/skosovsky/prompty github.com/skosovsky/prompty/adapter/openai; do
-  run go mod edit "-dropreplace=$path"
-done
-if [[ "$mode" == local ]]; then
-  modules=("$root" "$root/adapter/openai" "$example")
+cd "$stage"
+mkdir "$stage/examples"
+example=$stage/examples/host_dispatch
+cp "$root/.golangci.yml" "$stage/.golangci.yml"
+if [[ "$mode" == published ]]; then
+  module=github.com/skosovsky/prompty/examples/host_dispatch
+  [[ "$ref" == latest || "$ref" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "invalid release"
+  go mod download -json "$module@$ref" > source.json
+  cat source.json
+  source_dir=$(python3 -c 'import json; print(json.load(open("source.json"))["Dir"])')
+  version=$(python3 -c 'import json; print(json.load(open("source.json"))["Version"])')
+  [[ "$ref" == latest || "$ref" == "$version" ]] || fail "wrong consumer version"
+  cp -R "$source_dir" "$example"
+  chmod -R u+w "$example"
+  cd "$example"
+  cp go.mod "$stage/original.mod"
+  run go mod download $(go mod edit -json | python3 -c 'import json,sys; print(" ".join(x["Path"] for x in json.load(sys.stdin)["Require"] if x["Path"].startswith("github.com/skosovsky/prompty")))')
+  run go mod download
+  cmp go.mod "$stage/original.mod"
+else
+  cp -R "$root/examples/host_dispatch" "$example"
+  cd "$example"
   for name in toolsy contexty routery; do
     path=${!name}
     actual=$(cd "$path" && go list -m -f '{{.Path}}')
-    [[ "$actual" == "github.com/skosovsky/$name" ]] || fail "wrong module path for $name: $actual"
-    printf '\nSource %s: %s\n' "$name" "$path"
-    git -C "$path" rev-parse HEAD
-    git -C "$path" status --porcelain
-    modules+=("$path")
+    [[ "$actual" == "github.com/skosovsky/$name" ]] || fail "wrong module for $name"
+    git -c commit.gpgSign=false -c tag.gpgSign=false -c push.gpgSign=false -C "$path" rev-parse HEAD
+    run go mod edit "-replace=$actual=$path"
   done
-  cd "$stage"
-  run go work init "${modules[@]}"
-  export GOWORK="$stage/go.work"
-  cat "$GOWORK"
-else
-  cd "$example"
-  for path in github.com/skosovsky/prompty github.com/skosovsky/prompty/adapter/openai; do
-    version=$(go list -m -f '{{.Version}}' "$path@$ref")
-    run go mod edit "-require=$path@$version"
+  run go mod edit "-replace=github.com/skosovsky/contexty/integration/chat=$contexty/integration/chat"
+  for dir in . adapter/openai integration/toolsy; do
+    module=github.com/skosovsky/prompty
+    if [[ "$dir" != . ]]; then module=$module/$dir; fi
+    run go mod edit "-replace=$module=$root/$dir"
   done
-  run go mod tidy
+  (cd "$root/integration/toolsy" && run go test -mod=readonly -race -count=1 ./...)
 fi
-cd "$example"
-run go list -m -json all
+run go version
+run go mod verify
+go list -mod=readonly -m all > "$stage/modules"
+cat "$stage/modules"
+go list -mod=readonly -deps -test -f '{{with .Module}}{{.Path}} {{.Version}}{{end}}' ./... | sort -u > "$stage/imports"
+cat "$stage/imports"
 if [[ "$mode" == published ]]; then
-  replacements=$(go list -m -f '{{if .Replace}}{{.Path}}{{end}}' all)
-  [[ -z "$replacements" ]] || fail "published graph contains replacements: $replacements"
+  if grep -q '=>' "$stage/modules"; then fail 'published graph contains replacements'; fi
+  awk -v version="$version" '$1 ~ /^github.com\/skosovsky\/prompty(\/|$)/ && NF>1 {if ($2!=version) exit 1; n++} END {if(n<2) exit 1}' "$stage/imports"
+else
+  for name in prompty prompty/adapter/openai prompty/integration/toolsy toolsy contexty contexty/integration/chat routery; do
+    grep -Fq "github.com/skosovsky/$name " "$stage/imports"
+    grep -Eq "^github.com/skosovsky/$name [^ ]+ => " "$stage/modules"
+  done
 fi
-run go test -race -count=1 ./...
-run golangci-lint run --allow-serial-runners --config "$root/.golangci.yml" ./...
-if [[ "$demo" == true ]]; then run go run ./cmd/demo; fi
+run go build -mod=readonly ./...
+run go test -race -mod=readonly -count=1 -v ./...
+run golangci-lint run --allow-serial-runners --config "$stage/.golangci.yml" ./...
+if [[ "$demo" == true ]]; then run go run -mod=readonly ./cmd/demo; fi
 printf 'host dispatch %s: PASS\n' "$mode"

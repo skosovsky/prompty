@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 )
@@ -32,10 +31,8 @@ messages:
 			panic(writeErr)
 		}
 	}
-	for _, c := range []string{"git init", "git branch -M main", "git add .", "git commit -m init"} {
-		cmd := exec.Command("sh", "-c", c)
-		cmd.Dir = dir
-		cmd.Env = gitTestEnv()
+	for _, c := range [][]string{{"init", "-b", "main"}, {"add", "."}, {"commit", "--no-gpg-sign", "-m", "init"}} {
+		cmd := fixtureGit(context.Background(), dir, c...)
 		if out, runErr := cmd.CombinedOutput(); runErr != nil {
 			panic(fmt.Sprintf("%s: %v %s", c, runErr, out))
 		}

@@ -9,7 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestExecuteWithTypedTools_InvalidToolCallReturnsToolCallError(t *testing.T) {
+func TestAdmitToolCalls_InvalidToolCallReturnsToolCallError(t *testing.T) {
 	t.Parallel()
 
 	callNum := 0
@@ -26,11 +26,10 @@ func TestExecuteWithTypedTools_InvalidToolCallReturnsToolCallError(t *testing.T)
 
 	exec := SimplePrompt("hi")
 	exec.Tools = []ToolDefinition{{Name: "lookup"}}
-	result, err := ExecuteWithTypedTools(
-		context.Background(),
-		invoker,
-		exec,
-		stubToolInvoker{
+	response, modelErr := invoker.Execute(t.Context(), exec)
+	require.NoError(t, modelErr)
+	result, err := AdmitToolCalls(t.Context(), exec, response,
+		stubValidator{
 			validate: func(name string, argsJSON string) error {
 				assert.Equal(t, "lookup", name)
 				assert.JSONEq(t, `{"city":1}`, argsJSON)
@@ -39,9 +38,9 @@ func TestExecuteWithTypedTools_InvalidToolCallReturnsToolCallError(t *testing.T)
 		},
 	)
 	require.Error(t, err)
-	require.NotNil(t, result)
+	require.Nil(t, result)
 	assert.Equal(t, 1, callNum)
-	assert.Len(t, result.Messages, 1)
+
 	assert.Len(t, exec.Messages, 1)
 
 	var toolErr *ToolCallError
@@ -53,10 +52,10 @@ func TestExecuteWithTypedTools_InvalidToolCallReturnsToolCallError(t *testing.T)
 	assert.Equal(t, "tool-1", part.ToolCallID)
 	assert.Equal(t, "lookup", part.Name)
 	assert.True(t, part.IsError)
-	assert.Equal(t, "city must be a string", part.Content[0].(TextPart).Text)
+	assert.Equal(t, "Tool arguments failed validation.", part.Content[0].(TextPart).Text)
 }
 
-func TestExecuteWithTypedTools_MultipleInvalidToolCallsReturnAllResults(t *testing.T) {
+func TestAdmitToolCalls_MultipleInvalidToolCallsReturnAllResults(t *testing.T) {
 	t.Parallel()
 
 	invoker := &scriptedInvoker{
@@ -70,98 +69,29 @@ func TestExecuteWithTypedTools_MultipleInvalidToolCallsReturnAllResults(t *testi
 
 	exec := SimplePrompt("hi")
 	exec.Tools = []ToolDefinition{{Name: "lookup"}, {Name: "weather"}}
-	result, err := ExecuteWithTypedTools(
-		context.Background(),
-		invoker,
-		exec,
-		stubToolInvoker{
+	response, modelErr := invoker.Execute(t.Context(), exec)
+	require.NoError(t, modelErr)
+	result, err := AdmitToolCalls(t.Context(), exec, response,
+		stubValidator{
 			validate: func(name string, _ string) error {
 				return errors.New(name + " invalid")
 			},
 		},
 	)
 	require.Error(t, err)
-	require.NotNil(t, result)
-	require.Len(t, result.Messages, 1)
+	require.Nil(t, result)
 
 	var toolErr *ToolCallError
 	require.ErrorAs(t, err, &toolErr)
 	require.Len(t, toolErr.ToolResults, 2)
-	assert.Equal(t, "lookup invalid", toolErr.ToolResults[0].(ToolResultPart).Content[0].(TextPart).Text)
-	assert.Equal(t, "weather invalid", toolErr.ToolResults[1].(ToolResultPart).Content[0].(TextPart).Text)
-}
-
-func TestExecuteWithTypedTools_ValidToolCallInvokesHandler(t *testing.T) {
-	t.Parallel()
-
-	var invoked bool
-	tool, err := NewTypedTool("lookup", func(_ context.Context, _ struct{}) (string, error) {
-		invoked = true
-		return "ok", nil
-	})
-	require.NoError(t, err)
-
-	reg := NewTypedToolRegistry()
-	require.NoError(t, RegisterTool(reg, tool))
-
-	callNum := 0
-	invoker := &scriptedInvoker{
-		generate: func(_ context.Context, _ *PromptExecution) (*Response, error) {
-			callNum++
-			return NewResponse([]ContentPart{
-				ToolCallPart{ID: "tool-1", Name: "lookup", Args: `{}`},
-			}), nil
-		},
-	}
-
-	exec := SimplePrompt("hi")
-	exec.Tools = reg.Definitions()
-	result, err := ExecuteWithTypedTools(
-		context.Background(),
-		invoker,
-		exec,
-		reg,
+	assert.Equal(
+		t,
+		"Tool arguments failed validation.",
+		toolErr.ToolResults[0].(ToolResultPart).Content[0].(TextPart).Text,
 	)
-	require.NoError(t, err)
-	require.True(t, invoked)
-	require.NotNil(t, result)
-	assert.Equal(t, 1, callNum)
-	require.Len(t, result.Messages, 3)
-	assert.Equal(t, RoleTool, result.Messages[2].Role)
-}
-
-func TestExecuteWithTypedTools_PlainTextResponseReturnsImmediately(t *testing.T) {
-	t.Parallel()
-
-	invoker := &scriptedInvoker{
-		generate: func(_ context.Context, _ *PromptExecution) (*Response, error) {
-			return NewResponse([]ContentPart{TextPart{Text: "plain text"}}), nil
-		},
-	}
-
-	result, err := ExecuteWithTypedTools(
-		context.Background(),
-		invoker,
-		SimplePrompt("hi"),
-		NewTypedToolRegistry(),
+	assert.Equal(
+		t,
+		"Tool arguments failed validation.",
+		toolErr.ToolResults[1].(ToolResultPart).Content[0].(TextPart).Text,
 	)
-	require.NoError(t, err)
-	require.NotNil(t, result)
-	require.Len(t, result.Messages, 2)
-}
-
-func TestExecuteWithTypedTools_NilValidatorWithToolCall(t *testing.T) {
-	t.Parallel()
-
-	invoker := &scriptedInvoker{
-		generate: func(_ context.Context, _ *PromptExecution) (*Response, error) {
-			return NewResponse([]ContentPart{
-				ToolCallPart{ID: "tool-1", Name: "lookup", Args: `{}`},
-			}), nil
-		},
-	}
-
-	_, err := ExecuteWithTypedTools(context.Background(), invoker, SimplePrompt("hi"), nil)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "tool invoker is nil")
 }

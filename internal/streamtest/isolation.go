@@ -4,16 +4,17 @@ package streamtest
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/stretchr/testify/require"
 
 	"github.com/skosovsky/prompty"
 	"github.com/skosovsky/prompty/adapter"
@@ -23,6 +24,7 @@ type isolationResult struct {
 	label     string
 	status    prompty.StreamStatus
 	terminals int
+	eventErr  error
 }
 
 const (
@@ -71,49 +73,44 @@ func CancellationIsolation(t *testing.T, build func(*httptest.Server) prompty.In
 	finished := make(chan isolationResult, 2)
 	leftCtx, cancelLeft := context.WithCancel(ctx)
 	defer cancelLeft()
-	for _, label := range []string{leftLabel, rightLabel} {
-		callCtx := ctx
-		if label == leftLabel {
-			callCtx = leftCtx
-		}
-		go consumeIsolationStream(callCtx, client, label, ready, finished)
+	go consumeIsolationStream(leftCtx, client, leftLabel, ready, finished)
+	go consumeIsolationStream(ctx, client, rightLabel, ready, finished)
+
+	// Act: wait for both sources before canceling just one.
+	first := awaitSignal(ctx, t, ready, "first native call")
+	if second := awaitSignal(ctx, t, ready, "second native call"); first == second {
+		t.Fatal("expected two independent streams")
 	}
-	// Act: prove both have published before canceling just one source.
-	seen := make(map[string]bool)
-	for range 2 {
-		select {
-		case label := <-ready:
-			seen[label] = true
-		case <-ctx.Done():
-			t.Fatal("both native calls were not published before completion")
-		}
-	}
-	require.Len(t, seen, 2)
 	cancelLeft()
-	var left, right isolationResult
-	select {
-	case left = <-finished:
-	case <-ctx.Done():
-		t.Fatal("cancel did not release the left source")
+	left := awaitSignal(ctx, t, finished, "canceled stream")
+	if left.label != leftLabel {
+		t.Fatal("right stream finished before cancellation")
 	}
-	require.Equal(t, leftLabel, left.label)
-	select {
-	case label := <-closed:
-		require.Equal(t, leftLabel, label)
-	case <-ctx.Done():
-		t.Fatal("canceled native HTTP request did not close")
+	if awaitSignal(ctx, t, closed, "canceled HTTP request") != leftLabel {
+		t.Fatal("unexpected HTTP request closed")
 	}
 	releaseRight()
-	select {
-	case right = <-finished:
-	case <-ctx.Done():
-		t.Fatal("unrelated right source did not finish")
-	}
+	right := awaitSignal(ctx, t, finished, "completed stream")
 	// Assert: one request/terminal per stream; no shared identities or replay.
-	require.Equal(t, rightLabel, right.label)
-	require.EqualValues(t, 2, calls.Load())
+	if right.label != rightLabel || calls.Load() != 2 {
+		t.Fatalf("unexpected final stream %q or request count %d", right.label, calls.Load())
+	}
 	assertIsolationResults(t, left, right, total)
-	require.NoError(t, ctx.Err())
+	if err := ctx.Err(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func awaitSignal[T any](ctx context.Context, t *testing.T, signals <-chan T, name string) T {
+	t.Helper()
+	select {
+	case result := <-signals:
+		return result
+	case <-ctx.Done():
+		t.Fatalf("waiting for %s: %v", name, ctx.Err())
+		var zero T
+		return zero
+	}
 }
 
 func consumeIsolationStream(ctx context.Context, client prompty.Invoker, label string,
@@ -121,7 +118,11 @@ func consumeIsolationStream(ctx context.Context, client prompty.Invoker, label s
 ) {
 	stream := client.ExecuteStream(ctx, prompty.SimplePrompt(label), prompty.StreamNative)
 	published, terminals := false, 0
-	for frame := range stream.Events() {
+	var eventErr error
+	for frame, err := range stream.Events() {
+		if err != nil {
+			eventErr = err
+		}
 		if frame == nil {
 			continue
 		}
@@ -136,49 +137,70 @@ func consumeIsolationStream(ctx context.Context, client prompty.Invoker, label s
 			}
 		}
 	}
-	finished <- isolationResult{label: label, status: stream.Status(), terminals: terminals}
+	finished <- isolationResult{label: label, status: stream.Status(), terminals: terminals, eventErr: eventErr}
 }
 
 func assertIsolationResults(t *testing.T, left, right isolationResult, total int) {
 	t.Helper()
-	require.Equal(t, 1, left.terminals)
-	require.Equal(t, 1, right.terminals)
-	require.Equal(t, prompty.StreamCanceled, left.status.State)
-	require.ErrorIs(t, left.status.Err, context.Canceled)
-	// No provider finish was observed; cancellation must not fabricate one.
-	require.Empty(t, left.status.Result.Outcome)
-	require.NoError(t, right.status.Err)
-	require.Equal(t, prompty.StreamCompleted, right.status.State)
-	require.Equal(t, prompty.OutcomeToolCalls, right.status.Result.Outcome)
-	require.Equal(t, total, right.status.Result.Usage.TotalTokens)
-	require.Contains(t, right.status.Result.Usage.Known, prompty.UsageTotal)
-	require.NotEqual(t, left.status.Identity.MessageID, right.status.Identity.MessageID)
-	for _, result := range []isolationResult{left, right} {
-		var text strings.Builder
-		tools := 0
-		for _, part := range result.status.Result.Content {
-			switch value := part.(type) {
-			case prompty.TextPart:
-				text.WriteString(value.Text)
-			case prompty.ToolCallPart:
-				tools++
-				require.Equal(t, "shared-call", value.ID)
-				if value.Args+value.ArgsChunk != "" {
-					opposite := map[string]string{leftLabel: rightLabel, rightLabel: leftLabel}[result.label]
-					require.NotContains(t, value.Args+value.ArgsChunk, opposite)
-				}
+	if left.terminals != 1 || right.terminals != 1 ||
+		left.status.Identity.MessageID == right.status.Identity.MessageID {
+		t.Fatal("expected distinct stream identities and one terminal per stream")
+	}
+	if left.status.State != prompty.StreamCanceled || !errors.Is(left.status.Err, context.Canceled) ||
+		!errors.Is(left.eventErr, context.Canceled) || left.status.Result.Outcome != "" {
+		t.Fatalf(
+			"unexpected canceled stream state %v, status %v, event %v",
+			left.status.State,
+			left.status.Err,
+			left.eventErr,
+		)
+	}
+	if right.status.State != prompty.StreamCompleted || right.status.Err != nil || right.eventErr != nil ||
+		right.status.Result.Outcome != prompty.OutcomeToolCalls {
+		t.Fatalf(
+			"unexpected completed stream state %v, status %v, event %v",
+			right.status.State,
+			right.status.Err,
+			right.eventErr,
+		)
+	}
+	usage := right.status.Result.Usage
+	if usage.TotalTokens != total || !slices.Contains(usage.Known, prompty.UsageTotal) {
+		t.Fatalf("unexpected completed usage %v", usage)
+	}
+	assertContent(t, left, rightLabel)
+	assertContent(t, right, leftLabel)
+}
+
+func assertContent(t *testing.T, result isolationResult, opposite string) {
+	t.Helper()
+	var text strings.Builder
+	var calls []prompty.ToolCallPart
+	for _, part := range result.status.Result.Content {
+		switch value := part.(type) {
+		case prompty.TextPart:
+			text.WriteString(value.Text)
+		case prompty.ToolCallPart:
+			if value.ID != "shared-call" || strings.Contains(value.Args+value.ArgsChunk, opposite) {
+				t.Fatalf("unexpected tool correlation on %s", result.label)
 			}
+			calls = append(calls, value)
 		}
-		require.Equal(t, result.label, text.String())
-		require.Positive(t, tools)
-		if result.label == rightLabel {
-			require.Equal(t, 1, tools)
-			for _, part := range result.status.Result.Content {
-				if call, ok := part.(prompty.ToolCallPart); ok {
-					require.JSONEq(t, `{"tag":"right"}`, call.Args)
-				}
-			}
-		}
+	}
+	if text.String() != result.label || len(calls) == 0 {
+		t.Fatalf("missing tool or incorrect text on %s", result.label)
+	}
+	if result.label == rightLabel {
+		assertCompletedCall(t, calls)
+	}
+}
+
+func assertCompletedCall(t *testing.T, calls []prompty.ToolCallPart) {
+	t.Helper()
+	var args map[string]string
+	if len(calls) != 1 || json.Unmarshal([]byte(calls[0].Args), &args) != nil || len(args) != 1 ||
+		args["tag"] != rightLabel {
+		t.Fatal("completed stream must contain exactly one right-hand call")
 	}
 }
 
@@ -204,10 +226,15 @@ func assertNativeIntentGates(ctx context.Context, t *testing.T, client prompty.I
 	}}
 	for _, exec := range []*prompty.PromptExecution{unknownModel, unknownTools} {
 		stream := client.ExecuteStream(ctx, exec, prompty.StreamNative)
-		for range stream.Events() {
+		for _, err := range stream.Events() {
+			if !errors.Is(err, adapter.ErrUnknownProfile) {
+				t.Fatalf("unexpected profile event: %v", err)
+			}
 		}
-		require.Equal(t, prompty.StreamFailed, stream.Status().State)
-		require.ErrorIs(t, stream.Status().Err, adapter.ErrUnknownProfile)
-		require.Zero(t, calls.Load())
+		status := stream.Status()
+		if status.State != prompty.StreamFailed || !errors.Is(status.Err, adapter.ErrUnknownProfile) ||
+			calls.Load() != 0 {
+			t.Fatalf("unknown profile reached transport or failed incorrectly: %v, calls %d", status.Err, calls.Load())
+		}
 	}
 }

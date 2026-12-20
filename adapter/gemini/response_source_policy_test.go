@@ -33,7 +33,7 @@ func TestObservedClientRetainsCallerAuthenticationHeaders(t *testing.T) {
 	})
 	require.NoError(t, err)
 	before := sdk.ClientConfig().HTTPOptions.Headers.Clone()
-	client := adapter.NewClient(New(WithClient(sdk), WithProfiles(server.URL)))
+	client := adapter.NewClient(New(WithModel("fixture"), WithClient(sdk), WithProfiles(server.URL)))
 	// Act.
 	_, err = client.Execute(context.Background(), prompty.SimplePrompt("fixture"))
 	// Assert: auth and host policy survive, caller headers are not mutated.
@@ -70,7 +70,9 @@ func TestObservedClientRetainsCancellationAndTimeoutDuringBodyRead(t *testing.T)
 				HTTPOptions: genai.HTTPOptions{BaseURL: "https://fixture.invalid", APIVersion: "v1beta"},
 			})
 			require.NoError(t, err)
-			client := adapter.NewClient(New(WithClient(sdk), WithProfiles("https://fixture.invalid")))
+			client := adapter.NewClient(
+				New(WithModel("fixture"), WithClient(sdk), WithProfiles("https://fixture.invalid")),
+			)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			result := make(chan error, 1)
@@ -130,7 +132,7 @@ func TestSDKPartRepresentationIgnoresCallerOriginalBody(t *testing.T) {
 			before, err := json.Marshal(raw)
 			require.NoError(t, err)
 			// Act.
-			response, err := New().ParseResponse(raw)
+			response, err := New().ParseResponseForProfile(raw, prompty.ProfileIdentity{Provider: "gemini", Endpoint: "https://fixture.invalid", Model: "fixture"})
 			// Assert: canonical state uses SDK representation, never independent body attestation.
 			require.NotNil(t, response)
 			require.NoError(t, err)
@@ -165,7 +167,7 @@ func TestObservedClientDoesNotHideCallerTransportPanics(t *testing.T) {
 		HTTPOptions: genai.HTTPOptions{BaseURL: "https://fixture.invalid", APIVersion: "v1beta"},
 	})
 	require.NoError(t, err)
-	client := adapter.NewClient(New(WithClient(sdk), WithProfiles("https://fixture.invalid")))
+	client := adapter.NewClient(New(WithModel("fixture"), WithClient(sdk), WithProfiles("https://fixture.invalid")))
 	// Act / Assert: no blanket recovery of host failures.
 	require.PanicsWithValue(t, "caller transport failure", func() {
 		_, _ = client.Execute(context.Background(), prompty.SimplePrompt("fixture"))

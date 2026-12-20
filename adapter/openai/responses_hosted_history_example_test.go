@@ -13,7 +13,7 @@ import (
 
 func ExampleNewResponses_hostedHistory() {
 	// Offline fixture. The host owns history persistence and search resources.
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		if strings.Contains(string(body), `"type":"web_search_call"`) {
 			writeResponseFixture(w, "completed", "Clarified answer")
@@ -48,6 +48,10 @@ func ExampleNewResponses_hostedHistory() {
 	if err != nil {
 		panic(err)
 	}
-	fmt.Println(result.Response.Content[0].(prompty.TextPart).Text)
+	text, textErr := result.Response.CompletedText()
+	if textErr != nil {
+		return
+	}
+	fmt.Println(text)
 	// Output: Clarified answer
 }

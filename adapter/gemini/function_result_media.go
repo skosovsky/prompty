@@ -16,29 +16,6 @@ import (
 // native text/image function results. It does not declare general media support.
 const CapabilityFunctionResultMedia = "gemini.function_result_media"
 
-func hasFunctionResultMedia(messages []prompty.ChatMessage) bool {
-	for _, message := range messages {
-		for _, part := range message.Content {
-			var content []prompty.ContentPart
-			switch value := part.(type) {
-			case prompty.ToolResultPart:
-				content = value.Content
-			case *prompty.ToolResultPart:
-				if value != nil {
-					content = value.Content
-				}
-			}
-			for _, child := range content {
-				switch child.(type) {
-				case prompty.MediaPart, *prompty.MediaPart:
-					return true
-				}
-			}
-		}
-	}
-	return false
-}
-
 func (a *Adapter) functionResultParts(content []prompty.ContentPart) (any, []*genai.FunctionResponsePart, error) {
 	var media []*genai.FunctionResponsePart
 	ordered := make([]any, 0, len(content))

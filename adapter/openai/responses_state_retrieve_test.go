@@ -19,7 +19,7 @@ func TestResponsesRequiredStateHandleSDKGetAndFreshCreate(t *testing.T) {
 	// Arrange: queued acceptance, persisted handle, then a rich terminal result.
 	type observed struct{ method, query, body string }
 	requests := make(chan observed, 3)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		body, _ := io.ReadAll(request.Body)
 		requests <- observed{request.Method, request.URL.RawQuery, string(body)}
 		if request.Method == http.MethodGet {
@@ -85,7 +85,7 @@ func TestResponsesRequiredStateGetCapabilityRejectsBeforeIO(t *testing.T) {
 			t.Parallel()
 			// Arrange.
 			var calls atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				calls.Add(1)
 				writeReasoningResponse(w, responseReasoningFixture)
 			}))
@@ -116,7 +116,7 @@ func TestResponsesRequiredStateMissingAndUnavailableGet(t *testing.T) {
 			// Arrange.
 			var calls atomic.Int32
 			queries := make(chan string, 1)
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 				calls.Add(1)
 				queries <- request.URL.RawQuery
 				w.Header().Set("Content-Type", "application/json")
@@ -154,7 +154,7 @@ func TestResponsesCancelRetainsRequiredStateWithoutUnsupportedInclude(t *testing
 	// Arrange: cancel has its own capability and no native include parameter.
 	var calls atomic.Int32
 	requests := make(chan string, 1)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		calls.Add(1)
 		requests <- request.Method + " " + request.URL.String()
 		writeReasoningResponse(w, `{"id":"rs_fixture","type":"reasoning","summary":[]}`)

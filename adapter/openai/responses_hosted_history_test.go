@@ -9,7 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/openai/openai-go/v3/responses"
+	"github.com/openai/openai-go/v4/responses"
 	"github.com/stretchr/testify/require"
 
 	"github.com/skosovsky/prompty"
@@ -19,7 +19,7 @@ func TestResponsesHostedStatelessHistoryOriginalItems(t *testing.T) {
 	t.Parallel()
 	// Arrange: hosted calls surround a cited assistant message.
 	requests := make(chan []byte, 2)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		requests <- body
 		if strings.Contains(string(body), `"type":"web_search_call"`) {
@@ -82,7 +82,7 @@ func TestResponsesHostedHistoryInvalidProjectionRejectsBeforeIO(t *testing.T) {
 	t.Parallel()
 	// Arrange: public history carries exact source items and a destination scope.
 	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		calls.Add(1)
 		writeResponseFixture(w, "completed", "unexpected")
 	}))
@@ -93,8 +93,9 @@ func TestResponsesHostedHistoryInvalidProjectionRejectsBeforeIO(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal([]byte(hostedOutputFixture), &raw))
 	response := prompty.NewResponse(nil)
-	require.NoError(t, parseRemoteItems(raw.Output, response, []string{HostedWebSearch, HostedFileSearch},
-		manager.RuntimeDescriptor().Profiles[0].Identity, responseToolContract{}))
+	handle := remoteFixtureHandle(manager)
+	handle.HostedTools = []string{HostedWebSearch, HostedFileSearch}
+	require.NoError(t, projectResponseOutput(raw.Output, response, handle, responseToolContract{}))
 	history, err := response.AssistantMessage()
 	require.NoError(t, err)
 	base := prompty.NewExecution([]prompty.ChatMessage{history})
@@ -147,13 +148,22 @@ func TestResponsesHostedHistoryMixedPrivateStateAndOmission(t *testing.T) {
 		Output []json.RawMessage `json:"output"`
 	}
 	require.NoError(t, json.Unmarshal([]byte(hostedOutputFixture), &fixture))
-	outputParts := []string{responseReasoningFixture, responsesFunctionFixture}
+	intro := `{"type":"message","id":"msg_intro","role":"assistant","phase":"commentary","status":"completed","content":[{"type":"output_text","text":"Checking...","annotations":[]}]}`
+	fixture.Output[1] = []byte(
+		strings.Replace(
+			string(fixture.Output[1]),
+			`"role":"assistant"`,
+			`"role":"assistant","phase":"final_answer"`,
+			1,
+		),
+	)
+	outputParts := []string{intro, responseReasoningFixture, responsesFunctionFixture}
 	for _, item := range fixture.Output {
 		outputParts = append(outputParts, string(item))
 	}
 	output := strings.Join(outputParts, ",")
 	requests := make(chan []byte, 2)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		requests <- body
 		if strings.Contains(string(body), `"type":"web_search_call"`) {
@@ -176,7 +186,15 @@ func TestResponsesHostedHistoryMixedPrivateStateAndOmission(t *testing.T) {
 		}), Store: new(false),
 	})
 	require.NoError(t, err)
-	history, err := created.Response.AssistantMessage()
+	preserved, err := prompty.MarshalResponse(created.Response, prompty.WirePolicy{State: prompty.StatePreserve})
+	require.NoError(t, err)
+	document, err := json.Marshal(preserved)
+	require.NoError(t, err)
+	decoded, err := prompty.DecodeResponseJSON(document)
+	require.NoError(t, err)
+	require.Len(t, decoded.Annotations, 1)
+	require.Equal(t, 2, decoded.Annotations[0].PartIndex)
+	history, err := decoded.AssistantMessage()
 	require.NoError(t, err)
 	public, err := json.Marshal(history.MessageAnnotations)
 	require.NoError(t, err)
@@ -197,11 +215,12 @@ func TestResponsesHostedHistoryMixedPrivateStateAndOmission(t *testing.T) {
 		Input []json.RawMessage `json:"input"`
 	}
 	require.NoError(t, json.Unmarshal(<-requests, &actual))
-	require.Len(t, actual.Input, 6)
-	require.JSONEq(t, responseReasoningFixture, string(actual.Input[0]))
-	require.JSONEq(t, responsesFunctionFixture, string(actual.Input[1]))
+	require.Len(t, actual.Input, 7)
+	require.JSONEq(t, intro, string(actual.Input[0]))
+	require.JSONEq(t, responseReasoningFixture, string(actual.Input[1]))
+	require.JSONEq(t, responsesFunctionFixture, string(actual.Input[2]))
 	for index, item := range fixture.Output {
-		require.JSONEq(t, string(item), string(actual.Input[index+2]))
+		require.JSONEq(t, string(item), string(actual.Input[index+3]))
 	}
 	omitted, err := prompty.MarshalResponse(created.Response, prompty.WirePolicy{State: prompty.StateOmit})
 	require.NoError(t, err)

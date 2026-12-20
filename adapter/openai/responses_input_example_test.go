@@ -6,15 +6,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 
-	sdk "github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
+	sdk "github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
 
 	"github.com/skosovsky/prompty"
 )
 
 func ExampleNewResponses_mediaInput() {
 	// Local SDK fixture, not a live vision/document-model check.
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		writeResponseFixture(w, "completed", "document summary")
 	}))
 	defer server.Close()
@@ -54,7 +54,11 @@ func ExampleNewResponses_mediaInput() {
 	if err != nil {
 		panic(err)
 	}
-	fmt.Println(result.Response.Content[0].(prompty.TextPart).Text)
+	text, textErr := result.Response.CompletedText()
+	if textErr != nil {
+		return
+	}
+	fmt.Println(text)
 	// Output:
 	// document summary
 }

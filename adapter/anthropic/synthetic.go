@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"regexp"
 
-	"github.com/anthropics/anthropic-sdk-go"
-	"github.com/anthropics/anthropic-sdk-go/option"
+	"github.com/anthropics/anthropic-sdk-go/v2"
+	"github.com/anthropics/anthropic-sdk-go/v2/option"
 
 	"github.com/skosovsky/prompty"
 	"github.com/skosovsky/prompty/adapter"
@@ -40,8 +40,9 @@ type SyntheticRequest struct {
 // SyntheticResponse retains the provider message and its request-bound name.
 // It is not an ordinary tool batch. ParseResponse alone does not validate schema.
 type SyntheticResponse struct {
-	message    *anthropic.Message
-	outputName string
+	destination prompty.ProfileIdentity
+	message     *anthropic.Message
+	outputName  string
 }
 
 // MarshalJSON captures the semantic SDK request, not internal binding metadata.
@@ -86,7 +87,7 @@ func (a *SyntheticOutputAdapter) RuntimeDescriptor() adapter.RuntimeDescriptor {
 // This profile has no native stream hook, transport-byte or physical-attempt coverage.
 func (*SyntheticOutputAdapter) CaptureCoverage(prompty.StreamMode) prompty.CaptureCoverage {
 	return prompty.CaptureCoverage{Stages: nil, PhysicalAttempts: false,
-		SDKBuild: adapter.DependencyBuildIdentity("github.com/anthropics/anthropic-sdk-go"),
+		SDKBuild: adapter.DependencyBuildIdentity("github.com/anthropics/anthropic-sdk-go/v2"),
 	}
 }
 
@@ -168,25 +169,31 @@ func (a *SyntheticOutputAdapter) Execute(ctx context.Context, req *SyntheticRequ
 	if a.base.client == nil {
 		return nil, adapter.ErrNoClient
 	}
-	message, err := a.base.client.Messages.New(ctx, *req.params, option.WithMaxRetries(0))
+	model, modelErr := adapter.ResolveModel(req.params.Model, nil)
+	if modelErr != nil {
+		return nil, modelErr
+	}
+	desc := a.RuntimeDescriptor()
+	destination := prompty.ProfileIdentity{Provider: desc.Name, Endpoint: desc.Endpoint, Model: model, ModelFamily: ""}
+	message, err := a.base.client.Messages.New(
+		ctx,
+		*req.params,
+		option.WithMaxRetries(0),
+		option.WithHeader("Anthropic-Version", messagesVersion),
+	)
+	err = adapter.SafeProviderError(ctx, err)
 	if message == nil {
 		return nil, err
 	}
-	return &SyntheticResponse{message: message, outputName: req.outputName}, err
+	return &SyntheticResponse{destination: destination, message: message, outputName: req.outputName}, err
 }
 
 // ParseResponse extracts JSON text, never a handler-eligible ToolCallPart.
 // Original schema validation is performed by the checked client's finalizer.
 func (a *SyntheticOutputAdapter) ParseResponse(raw *SyntheticResponse) (*prompty.Response, error) {
-	desc := a.RuntimeDescriptor()
-	destination := prompty.ProfileIdentity{
-		ModelFamily: "",
-		Provider:    desc.Name,
-		Endpoint:    desc.Endpoint,
-		Model:       desc.DefaultModel,
-	}
-	if raw != nil && raw.message != nil {
-		destination.Model = raw.message.Model
+	var destination prompty.ProfileIdentity
+	if raw != nil {
+		destination = raw.destination
 	}
 	return a.ParseResponseForProfile(raw, destination)
 }
@@ -203,16 +210,33 @@ func (*SyntheticOutputAdapter) ParseResponseForProfile(
 		return nil, adapter.ErrInvalidResponse
 	}
 	message := raw.message
-	response := prompty.NewResponse(nil)
-	response.Outcome = anthropicOutcome(message.StopReason)
+	if !consistentStop(message) {
+		return invalidStop(message), adapter.ErrInvalidResponse
+	}
+	response := new(prompty.Response)
+	outcome := anthropicOutcome(message.StopReason)
+	if outcome != prompty.OutcomeToolCalls && outcome != prompty.OutcomeCompleted {
+		response.Outcome = outcome
+	}
 	response.FinishReason = string(message.StopReason)
 	usage, usageErr := usageFromAnthropic(message.Usage)
+	model, modelErr := observedMessageModel(message)
+	response.Model = model
+	metadataErr := errors.Join(usageErr, modelErr)
+	response.ContinuationUnavailable = true
 	response.Usage = usage
 	count := 0
 	reason := ""
 	for _, block := range message.Content {
 		switch block.Type {
 		case wireToolUse:
+			if err := validateConsumedBlockSource(block); err != nil {
+				return response, errors.Join(
+					&SyntheticOutputError{Reason: "invalid_arguments_object"},
+					err,
+					metadataErr,
+				)
+			}
 			count++
 			response.Content = append(response.Content, prompty.TextPart{CachePolicy: nil, Text: string(block.Input)})
 			if block.Name != raw.outputName {
@@ -230,7 +254,7 @@ func (*SyntheticOutputAdapter) ParseResponseForProfile(
 		case wireThinking, wireRedactedThinking:
 			state, part, err := thinkingState(block, len(response.Content), destination)
 			if err != nil {
-				return response, errors.Join(err, usageErr)
+				return response, errors.Join(err, metadataErr)
 			}
 			response.ProviderState = append(response.ProviderState, state)
 			response.Content = append(response.Content, part)
@@ -239,13 +263,9 @@ func (*SyntheticOutputAdapter) ParseResponseForProfile(
 			index := len(response.Content)
 			response.Content = append(response.Content, prompty.TextPart{CachePolicy: nil, Text: block.Text})
 			for _, citation := range block.Citations {
-				payload := prompty.JSONDocument(citation.RawJSON())
-				if len(payload) == 0 {
-					var err error
-					payload, err = prompty.MarshalJSONDocument(citation)
-					if err != nil {
-						return response, errors.Join(err, usageErr)
-					}
+				payload, err := citationDocument(citation)
+				if err != nil {
+					return response, errors.Join(err, metadataErr)
 				}
 				response.Annotations = append(response.Annotations, prompty.PartAnnotation{
 					PartIndex: index, Kind: wireAnthropicCitation, Value: payload,
@@ -259,7 +279,7 @@ func (*SyntheticOutputAdapter) ParseResponseForProfile(
 	if response.Outcome == prompty.OutcomeRefusal || response.Outcome == prompty.OutcomeIncomplete {
 		return response, errors.Join(
 			&prompty.OutcomeError{Outcome: response.Outcome, FinishReason: response.FinishReason},
-			usageErr,
+			metadataErr,
 		)
 	}
 	if count == 0 {
@@ -268,14 +288,17 @@ func (*SyntheticOutputAdapter) ParseResponseForProfile(
 	if count > 1 {
 		reason = "multiple_output_calls"
 	}
-	if response.Outcome != prompty.OutcomeToolCalls && reason == "" {
+	if outcome != prompty.OutcomeToolCalls && reason == "" {
 		reason = "invalid_finish"
 	}
 	if reason != "" {
-		return response, errors.Join(&SyntheticOutputError{Reason: reason}, usageErr)
+		return response, errors.Join(&SyntheticOutputError{Reason: reason}, metadataErr)
 	}
-	response.Outcome = prompty.OutcomeCompleted
-	return response, usageErr
+	if metadataErr == nil {
+		response.ContinuationUnavailable = false
+		response.Outcome = prompty.OutcomeCompleted
+	}
+	return response, metadataErr
 }
 
 var _ adapter.ProviderAdapter[*SyntheticRequest, *SyntheticResponse] = (*SyntheticOutputAdapter)(nil)

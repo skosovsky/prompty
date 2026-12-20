@@ -9,9 +9,10 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
-	sdk "github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
+	sdk "github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
 
 	"github.com/skosovsky/prompty"
 	"github.com/skosovsky/prompty/adapter"
@@ -63,14 +64,17 @@ func (b *Batches) fileCapture(requirement prompty.CaptureRequirement) error {
 	return nil
 }
 
-func (b *Batches) itemExecution(exec *prompty.PromptExecution, capability string) (*prompty.PromptExecution, error) {
+func (b *Batches) itemExecution(
+	exec *prompty.PromptExecution,
+	capability, fallback string,
+) (*prompty.PromptExecution, error) {
 	if err := adapter.ValidateExecution(exec); err != nil {
 		return nil, err
 	}
 	if b.base.client == nil {
 		return nil, adapter.ErrNoClient
 	}
-	if strings.TrimSpace(b.account) == "" {
+	if !utf8.ValidString(b.account) || strings.TrimSpace(b.account) == "" {
 		return nil, prompty.ErrBatchScope
 	}
 	working := exec.Clone()
@@ -85,7 +89,7 @@ func (b *Batches) itemExecution(exec *prompty.PromptExecution, capability string
 		}
 	}
 	if working.ModelOptions.Model == "" {
-		working.ModelOptions.Model = b.base.defaultModel
+		working.ModelOptions.Model = fallback
 	}
 	working.Requirements.Capabilities = append(working.Requirements.Capabilities, capability)
 	return working, nil
@@ -120,6 +124,10 @@ func (b *Batches) Submit(ctx context.Context, input prompty.BatchSubmitRequest) 
 	var originals []*prompty.PromptExecution
 	seen := make(map[string]bool)
 	for _, item := range input.Items {
+		if !utf8.ValidString(item.ID) || !utf8.ValidString(item.OriginalID) ||
+			!utf8.ValidString(item.AttemptID) || !utf8.ValidString(item.ParentAttemptID) {
+			return nil, prompty.ErrBatch
+		}
 		if strings.TrimSpace(item.ID) == "" || seen[item.ID] || strings.TrimSpace(item.AttemptID) == "" ||
 			item.AttemptID == item.ParentAttemptID ||
 			(item.ParentAttemptID != "" && strings.TrimSpace(item.ParentAttemptID) == "") {
@@ -132,7 +140,7 @@ func (b *Batches) Submit(ctx context.Context, input prompty.BatchSubmitRequest) 
 		if strings.TrimSpace(item.OriginalID) == "" {
 			return nil, prompty.ErrBatch
 		}
-		exec, err := b.itemExecution(item.Execution, prompty.CapabilityBatchSubmit)
+		exec, err := b.itemExecution(item.Execution, prompty.CapabilityBatchSubmit, b.base.defaultModel)
 		if err != nil {
 			return nil, err
 		}
@@ -140,7 +148,7 @@ func (b *Batches) Submit(ctx context.Context, input prompty.BatchSubmitRequest) 
 		if err != nil {
 			return nil, err
 		}
-		if len(handle.Items) != 0 && prepared.Diagnostics.Profile.Model != handle.Items[0].Identity.Model {
+		if len(handle.Items) != 0 && prepared.Diagnostics.Profile != handle.Items[0].Identity {
 			return nil, prompty.ErrBatchScope
 		}
 		original := item.Execution.Clone()
@@ -182,7 +190,7 @@ func (b *Batches) Submit(ctx context.Context, input prompty.BatchSubmitRequest) 
 	}
 	capture, err := adapter.NewBatchCapture(
 		"openai.batch.submit",
-		"github.com/openai/openai-go/v3",
+		"github.com/openai/openai-go/v4",
 		handle.Items[0].Identity,
 		input.Options,
 	)
@@ -231,7 +239,7 @@ func (b *Batches) Submit(ctx context.Context, input prompty.BatchSubmitRequest) 
 	if uploadErr != nil || providerErr != nil {
 		return capture.Finish(ctx, result, errors.Join(uploadErr, providerErr))
 	}
-	if uploaded == nil || uploaded.Resource.Kind != wireInput ||
+	if uploaded == nil || failedFileStatus(uploaded.HTTPStatus) || uploaded.Resource.Kind != wireInput ||
 		!batchPathID.MatchString(uploaded.Resource.ProviderID) {
 		return capture.Finish(ctx, result, prompty.ErrBatchFileUnknown)
 	}
@@ -294,7 +302,7 @@ func (b *Batches) validScope(handle prompty.BatchHandle) error {
 		return adapter.ErrNoClient
 	}
 	if handle.Provider != wireOpenai || handle.Endpoint != b.base.endpoint || handle.AccountBinding != b.account ||
-		strings.TrimSpace(b.account) == "" {
+		!utf8.ValidString(b.account) || strings.TrimSpace(b.account) == "" {
 		return prompty.ErrBatchScope
 	}
 	if !batchPathID.MatchString(handle.ProviderID) {
@@ -323,7 +331,7 @@ func (b *Batches) operationReports(
 		if err != nil {
 			return nil, err
 		}
-		if report.Profile != item.Identity || item.Identity.Model != handle.Items[0].Identity.Model {
+		if report.Profile != item.Identity || item.Identity != handle.Items[0].Identity {
 			return nil, prompty.ErrBatchScope
 		}
 		reports = append(reports, report)
@@ -386,7 +394,7 @@ func (b *Batches) observe(
 	}
 	capture, err := adapter.NewBatchCapture(
 		operation,
-		"github.com/openai/openai-go/v3",
+		"github.com/openai/openai-go/v4",
 		handle.Items[0].Identity,
 		selected,
 	)

@@ -156,16 +156,24 @@ func (s *generateStreamState) partialCall(
 			return nil, nil, false, prompty.ErrStreamProtocol // Ambiguous new ID-less start.
 		}
 	}
+	if fc.PartialArgs != nil && len(fc.PartialArgs) == 0 {
+		return nil, nil, false, prompty.ErrStreamProtocol
+	}
 	_, partialPresent := fields["partialArgs"]
 	_, continuationPresent := fields["willContinue"]
 	incremental := partialPresent || continuationPresent || call != nil && !call.closed
 	if !incremental {
-		if fc.Name == "" {
+		if fc.Name == "" || fc.ID != "" && s.toolRefs[fc.ID] != "" {
 			return nil, nil, false, prompty.ErrStreamProtocol
 		}
 		return nil, nil, false, nil
 	}
-	if _, snapshot := fields["args"]; snapshot {
+	if !s.allowPartial || unsupportedGeminiPart(part) {
+		return nil, nil, false, prompty.ErrStreamProtocol
+	}
+	// SDK JSON omits a present empty map. Even that snapshot conflicts
+	// with a partial sequence, including on its closing frame.
+	if _, snapshot := fields["args"]; snapshot || fc.Args != nil {
 		return nil, nil, false, prompty.ErrStreamProtocol
 	}
 	if call == nil || call.closed && fc.ID == "" {

@@ -12,8 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/anthropics/anthropic-sdk-go"
-	"github.com/anthropics/anthropic-sdk-go/option"
+	"github.com/anthropics/anthropic-sdk-go/v2"
+	"github.com/anthropics/anthropic-sdk-go/v2/option"
 	"github.com/stretchr/testify/require"
 
 	"github.com/skosovsky/prompty"
@@ -23,7 +23,8 @@ import (
 func nativeFixture(t *testing.T, events []string) (prompty.Invoker, *atomic.Int32) {
 	t.Helper()
 	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		checkMessagesVersion(t, r)
 		calls.Add(1)
 		w.Header().Set("Content-Type", "text/event-stream")
 		for _, event := range events {
@@ -35,7 +36,11 @@ func nativeFixture(t *testing.T, events []string) (prompty.Invoker, *atomic.Int3
 		}
 	}))
 	t.Cleanup(server.Close)
-	sdk := anthropic.NewClient(option.WithBaseURL(server.URL), option.WithAPIKey("fixture"))
+	sdk := anthropic.NewClient(
+		option.WithBaseURL(server.URL),
+		option.WithAPIKey("fixture"),
+		option.WithHeader("Anthropic-Version", "2023-06-01"),
+	)
 	profile := prompty.CapabilityProfile{
 		Identity: prompty.ProfileIdentity{
 			Provider: "anthropic", Endpoint: server.URL, Model: "fixture", ModelFamily: "fixture-family",
@@ -228,4 +233,84 @@ func TestNativeIncompleteAndConsumerBreakRetainPartial(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestNativeSignedAndRedactedRoundTrip(t *testing.T) {
+	t.Parallel()
+	// Arrange
+	client, calls := nativeFixture(t, []string{
+		messageStartFixture,
+		`{"type":"ping"}`,
+		`{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"plan","signature":""}}`,
+		`{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"opaque"}}`,
+		`{"type":"content_block_stop","index":0}`,
+		`{"type":"content_block_start","index":1,"content_block":{"type":"redacted_thinking","data":"sealed"}}`,
+		`{"type":"content_block_stop","index":1}`,
+		`{"type":"message_delta","delta":{"stop_reason":"pause_turn"},"usage":{"output_tokens":2}}`,
+		`{"type":"message_stop"}`,
+	})
+	// Act
+	stream := client.ExecuteStream(t.Context(), prompty.SimplePrompt("fixture"), prompty.StreamNative)
+	for _, err := range stream.Events() {
+		require.NoError(t, err)
+	}
+	result := stream.Status().Result
+	wire, err := prompty.MarshalResponse(result, prompty.WirePolicy{State: prompty.StatePreserve})
+	require.NoError(t, err)
+	data, err := json.Marshal(wire)
+	require.NoError(t, err)
+	restored, err := prompty.DecodeResponseJSON(data)
+	require.NoError(t, err)
+	msg, err := restored.AssistantMessage()
+	// Assert
+	require.NoError(t, err)
+	require.EqualValues(t, 1, calls.Load())
+	require.Equal(t, prompty.OutcomePaused, restored.Outcome)
+	require.Equal(t, 5, restored.Usage.TotalTokens)
+	require.Len(t, msg.ProviderState, 2)
+	for i, want := range []string{"opaque", "sealed"} {
+		require.Equal(t, i, msg.ProviderState[i].PartIndex)
+		require.Contains(t, string(msg.ProviderState[i].Envelope.Payload), want)
+	}
+}
+
+type failedCloseBody struct{ io.Reader }
+
+func (failedCloseBody) Close() error { return io.ErrUnexpectedEOF }
+
+func TestNativeCloseFailureWithholdsFinish(t *testing.T) {
+	t.Parallel()
+	// Arrange
+	var calls, closed atomic.Int32
+	transport := nativeTransport(func(req *http.Request) (*http.Response, error) {
+		calls.Add(1)
+		body := "event: message_start\ndata: " + messageStartFixture + "\n\n" +
+			`event: message_delta
+data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}
+
+event: message_stop
+data: {"type":"message_stop"}
+
+`
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}},
+			Body: nativeBody{ReadCloser: failedCloseBody{strings.NewReader(body)}, closed: &closed}, Request: req}, nil
+	})
+	sdk := anthropic.NewClient(option.WithBaseURL("https://fixture.invalid"), option.WithAPIKey("fixture"),
+		option.WithHTTPClient(&http.Client{Transport: transport}))
+	a := New(WithClient(&sdk))
+	var failure error
+	var finished bool
+	// Act
+	for chunk, err := range a.StreamEvents(t.Context(), &anthropic.MessageNewParams{Model: "fixture", MaxTokens: 10}) {
+		if err != nil {
+			failure = err
+			break
+		}
+		finished = finished || chunk.Kind == prompty.StreamFinish
+	}
+	// Assert
+	require.ErrorIs(t, failure, adapter.ErrInvalidResponse)
+	require.False(t, finished)
+	require.EqualValues(t, 1, calls.Load())
+	require.EqualValues(t, 1, closed.Load())
 }

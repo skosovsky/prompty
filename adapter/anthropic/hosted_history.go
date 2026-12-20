@@ -2,12 +2,14 @@ package anthropic
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"slices"
 
-	"github.com/anthropics/anthropic-sdk-go"
-	"github.com/anthropics/anthropic-sdk-go/packages/param"
+	"github.com/anthropics/anthropic-sdk-go/v2"
+	"github.com/anthropics/anthropic-sdk-go/v2/packages/param"
 
 	"github.com/skosovsky/prompty"
 	"github.com/skosovsky/prompty/internal/exactjson"
@@ -42,9 +44,10 @@ func hostedStateDigest(payload []byte) string {
 }
 
 type hostedHistoryManifest struct {
-	Scope      prompty.ProfileIdentity `json:"scope"`
-	StopReason string                  `json:"stop_reason"`
-	Items      []hostedHistoryEntry    `json:"items"`
+	Scope        prompty.ProfileIdentity `json:"scope"`
+	StopReason   string                  `json:"stop_reason"`
+	StopSequence string                  `json:"stop_sequence,omitempty"`
+	Items        []hostedHistoryEntry    `json:"items"`
 }
 
 func hostedType(kind string) bool {
@@ -66,10 +69,19 @@ func preserveHostedHistory(msg *anthropic.Message, response *prompty.Response, p
 	for _, block := range msg.Content {
 		hasHosted = hasHosted || hostedType(block.Type)
 	}
-	if !hasHosted {
+	if !hasHosted && msg.StopReason != anthropic.StopReasonPauseTurn {
 		return nil
 	}
-	manifest := hostedHistoryManifest{Items: nil, Scope: profile, StopReason: string(msg.StopReason)}
+	if len(msg.Content) == 0 {
+		response.ContinuationUnavailable = true
+		return nil
+	}
+	manifest := hostedHistoryManifest{
+		Items:        nil,
+		Scope:        profile,
+		StopReason:   string(msg.StopReason),
+		StopSequence: msg.StopSequence,
+	}
 	ids := make(map[string]string)
 	completed := make(map[string]bool)
 	part := 0
@@ -93,19 +105,21 @@ func preserveHostedHistory(msg *anthropic.Message, response *prompty.Response, p
 			}
 			switch block.Type {
 			case wireText:
-				if err := validateHostedText(entry.Source); err != nil {
-					return err
+				if hasHosted {
+					if err := validateHostedText(entry.Source); err != nil {
+						return err
+					}
 				}
 				part++
 			case wireToolUse:
-				fields, err := hostedObject(entry.Source, wireType, "id", "name", "input", "caller")
+				fields, err := hostedObject(entry.Source, wireType, "id", "name", "input", "caller", "toolset_name")
 				id, validID := sourceString(fields, "id", true)
 				_, validName := sourceString(fields, "name", true)
 				var input map[string]json.RawMessage
 				validInput := uniqueSyntheticJSON(fields["input"]) &&
 					json.Unmarshal(fields["input"], &input) == nil && input != nil
 				validIdentity := validID && validName && ids[id] == ""
-				if err != nil || !sourceEnum(fields, wireType, wireToolUse) || !sourceCaller(fields) ||
+				if err != nil || !sourceEnum(fields, wireType, wireToolUse) || !directLocalCall(fields) ||
 					!validIdentity || !validInput {
 					return ErrHostedTool
 				}
@@ -136,7 +150,7 @@ func preserveHostedHistory(msg *anthropic.Message, response *prompty.Response, p
 	}
 	for id, name := range ids {
 		if name != wireLocal && !completed[id] && msg.StopReason != "pause_turn" && msg.StopReason != wireToolUse &&
-			msg.StopReason != "max_tokens" {
+			anthropicOutcome(msg.StopReason) != prompty.OutcomeIncomplete {
 			return ErrHostedTool
 		}
 	}
@@ -241,7 +255,7 @@ func decodeHostedHistory(message prompty.ChatMessage) (hostedHistoryManifest, er
 		decoder := json.NewDecoder(bytes.NewReader(annotation.Value))
 		decoder.DisallowUnknownFields()
 		if found || !uniqueSyntheticJSON(annotation.Value) || decoder.Decode(&manifest) != nil ||
-			len(manifest.Items) == 0 {
+			len(manifest.Items) == 0 || !knownReason(manifest.StopReason) {
 			return manifest, prompty.ErrProviderState
 		}
 		found = true
@@ -318,8 +332,9 @@ func (a *Adapter) hostedHistoryMessage(
 	expected, err := a.ParseResponseForProfile(
 		//nolint:exhaustruct_v5 // SDK DTO: optional fields and unselected union arms stay zero.
 		&anthropic.Message{
-			Content:    blocks,
-			StopReason: anthropic.StopReason(manifest.StopReason),
+			Content:      blocks,
+			StopReason:   anthropic.StopReason(manifest.StopReason),
+			StopSequence: manifest.StopSequence,
 		},
 		profile,
 	)
@@ -361,10 +376,26 @@ func equalHostedProjection(message prompty.ChatMessage, expected *prompty.Respon
 		Message     []prompty.MessageAnnotation `json:"message"`
 	}
 	want, err := json.Marshal(
-		projection{message.Content, message.ProviderState, message.Annotations, message.MessageAnnotations},
+		projection{
+			message.Content,
+			message.ProviderState,
+			annotationsByPart(message.Annotations),
+			message.MessageAnnotations,
+		},
 	)
 	got, gotErr := json.Marshal(
 		projection{expected.Content, expected.ProviderState, expected.Annotations, expected.MessageAnnotations},
 	)
 	return err == nil && gotErr == nil && exactjson.Equal(want, got)
+}
+
+// SSE can interleave open blocks. SDK Messages group citations by part,
+// retaining their arrival order within each part.
+func annotationsByPart(input []prompty.PartAnnotation) []prompty.PartAnnotation {
+	ordered := slices.Clone(input)
+	slices.SortStableFunc(
+		ordered,
+		func(left, right prompty.PartAnnotation) int { return cmp.Compare(left.PartIndex, right.PartIndex) },
+	)
+	return ordered
 }

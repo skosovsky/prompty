@@ -2,6 +2,8 @@ package prompty
 
 import (
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 )
@@ -96,6 +98,9 @@ func MarshalExecution(exec *PromptExecution, policy WirePolicy) (PromptExecution
 	if exec == nil {
 		return zero, errors.New("prompt execution wire: execution is nil")
 	}
+	if exec.ModelOptions != nil && !validModelID(exec.ModelOptions.Model) {
+		return zero, ErrWireFormat
+	}
 	if err := ValidateExecutionToolScope(exec); err != nil {
 		return zero, err
 	}
@@ -154,12 +159,30 @@ func MarshalExecution(exec *PromptExecution, policy WirePolicy) (PromptExecution
 	if exec.ModelOptions != nil {
 		wire.Provider = CloneJSONDocument(exec.ModelOptions.ProviderSettings)
 	}
+	if _, err := encodeWireDTO(wire); err != nil {
+		return PromptExecutionWire{}, err
+	}
 	return wire, nil
+}
+
+// Preserve the v1 wire spelling but reject lossy UTF-8 repair and duplicate
+// names before a caller can persist a different capability or destination.
+func encodeWireDTO(dto any) ([]byte, error) {
+	raw, err := jsonv2.Marshal(
+		dto,
+		json.DefaultOptionsV1(),
+		jsontext.AllowInvalidUTF8(false),
+		jsontext.AllowDuplicateNames(false),
+	)
+	if err != nil {
+		return nil, ErrWireFormat
+	}
+	return raw, nil
 }
 
 // UnmarshalExecution converts a stable wire DTO into PromptExecution.
 func UnmarshalExecution(wire PromptExecutionWire) (*PromptExecution, error) {
-	if wire.Format != ExecutionWireFormat {
+	if wire.Format != ExecutionWireFormat || wire.ModelOptions != nil && !validModelID(wire.ModelOptions.Model) {
 		return nil, ErrWireFormat
 	}
 	if err := ValidateRequestCachePolicy(wire.RequestCache); err != nil {
@@ -170,7 +193,7 @@ func UnmarshalExecution(wire PromptExecutionWire) (*PromptExecution, error) {
 			return nil, profileErr
 		}
 	}
-	serialized, encodeErr := json.Marshal(wire)
+	serialized, encodeErr := encodeWireDTO(wire)
 	if encodeErr != nil {
 		return nil, encodeErr
 	}

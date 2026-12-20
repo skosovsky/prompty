@@ -9,8 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
+	"github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
 	"github.com/stretchr/testify/require"
 
 	"github.com/skosovsky/prompty"
@@ -24,7 +24,7 @@ func TestTransportFailureCaptureKeepsOutcomeUnknownWithoutReplay(t *testing.T) {
 			t.Parallel()
 			// Arrange: SDK retryable status and a failed terminal sink, with no parsed result.
 			var calls atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				calls.Add(1)
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusServiceUnavailable)
@@ -32,7 +32,7 @@ func TestTransportFailureCaptureKeepsOutcomeUnknownWithoutReplay(t *testing.T) {
 			}))
 			defer server.Close()
 			sdk := openai.NewClient(
-				option.WithBaseURL(server.URL),
+				option.WithHTTPClient(server.Client()), option.WithBaseURL(server.URL),
 				option.WithAPIKey("private-credential"),
 				option.WithMaxRetries(3),
 			)

@@ -5,8 +5,8 @@ import (
 	"maps"
 	"strings"
 
-	"github.com/openai/openai-go/v3/packages/param"
-	"github.com/openai/openai-go/v3/responses"
+	"github.com/openai/openai-go/v4/packages/param"
+	"github.com/openai/openai-go/v4/responses"
 
 	"github.com/skosovsky/prompty"
 	"github.com/skosovsky/prompty/adapter"
@@ -61,18 +61,21 @@ func responseFunctionInput(
 }
 
 type responseToolHistory struct {
-	calls   map[string]string
-	results map[string]bool
-	items   map[string]bool
+	responses map[string]bool
+	calls     map[string]string
+	results   map[string]bool
+	items     map[string]bool
 }
 
 func newResponseToolHistory(previous *prompty.RemoteResponseHandle) *responseToolHistory {
 	history := &responseToolHistory{
-		calls:   make(map[string]string),
-		results: make(map[string]bool),
-		items:   make(map[string]bool),
+		responses: make(map[string]bool),
+		calls:     make(map[string]string),
+		results:   make(map[string]bool),
+		items:     make(map[string]bool),
 	}
 	if previous != nil {
+		history.responses[previous.ProviderID] = true
 		history.calls = maps.Clone(previous.ToolCalls)
 		if history.calls == nil {
 			history.calls = make(map[string]string)
@@ -88,6 +91,10 @@ func (h *responseToolHistory) register(message prompty.ChatMessage) error {
 		if err != nil {
 			return err
 		}
+		if h.responses[manifest.ID] {
+			return prompty.ErrProviderState
+		}
+		h.responses[manifest.ID] = true
 		for _, entry := range manifest.Items {
 			if len(entry.Source) == 0 {
 				continue
@@ -100,18 +107,18 @@ func (h *responseToolHistory) register(message prompty.ChatMessage) error {
 		}
 	}
 	for _, state := range message.ProviderState {
-		var fields struct {
-			ID string `json:"id"`
-		}
-		if json.Unmarshal(state.Envelope.Payload, &fields) != nil {
+		raw, err := sourceField(string(state.Envelope.Payload), "id")
+		if err != nil {
 			return prompty.ErrProviderState
 		}
-		if fields.ID != "" {
-			if h.items[fields.ID] {
-				return prompty.ErrProviderState
-			}
-			h.items[fields.ID] = true
+		if raw == nil {
+			continue
 		}
+		var id string
+		if json.Unmarshal(raw, &id) != nil || id == "" || strings.TrimSpace(id) != id || h.items[id] {
+			return prompty.ErrProviderState
+		}
+		h.items[id] = true
 	}
 	for _, part := range message.Content {
 		var call prompty.ToolCallPart

@@ -13,7 +13,7 @@ import (
 func TestSignedOrderedPartsResponseExecutionRoundTrip(t *testing.T) {
 	t.Parallel()
 	// Arrange: nonadjacent texts must not be aggregated around signed parts/tools.
-	a := New()
+	a := New(WithModel("fixture"))
 	signature := []byte{0, 1, 2, 255}
 	parts := []*genai.Part{
 		{Text: "first"},
@@ -37,7 +37,9 @@ func TestSignedOrderedPartsResponseExecutionRoundTrip(t *testing.T) {
 	},
 		UsageMetadata: &genai.GenerateContentResponseUsageMetadata{TotalTokenCount: 5}}
 	// Act.
-	response, err := a.ParseResponse(raw)
+	_, unboundErr := a.ParseResponse(raw)
+	require.ErrorIs(t, unboundErr, prompty.ErrProviderState)
+	response, err := a.ParseResponseForProfile(raw, a.destinationIdentity(prompty.SimplePrompt("fixture")))
 	require.NoError(t, err)
 	wire, err := prompty.MarshalResponse(response, prompty.WirePolicy{State: prompty.StatePreserve})
 	require.NoError(t, err)
@@ -81,15 +83,15 @@ func TestSignedContentCannotBeEditedOrSentToForeignDestination(t *testing.T) {
 		t.Run(map[bool]string{false: "modified", true: "foreign"}[foreign], func(t *testing.T) {
 			t.Parallel()
 			// Arrange.
-			a := New()
-			response, err := a.ParseResponse(&genai.GenerateContentResponse{Candidates: []*genai.Candidate{
+			a := New(WithModel("fixture"))
+			response, err := a.ParseResponseForProfile(&genai.GenerateContentResponse{Candidates: []*genai.Candidate{
 				{
 					Content: &genai.Content{
 						Parts: []*genai.Part{{Text: "signed", ThoughtSignature: []byte("signature")}},
 					},
 					FinishReason: genai.FinishReasonStop,
 				},
-			}})
+			}}, a.destinationIdentity(prompty.SimplePrompt("fixture")))
 			require.NoError(t, err)
 			message, err := response.AssistantMessage()
 			require.NoError(t, err)

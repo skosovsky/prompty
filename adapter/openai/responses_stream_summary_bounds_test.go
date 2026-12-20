@@ -44,7 +44,7 @@ func TestResponsesCreateStreamRejectsUndeclaredSummaryIndices(t *testing.T) {
 						events,
 						`{"type":"response.reasoning_summary_`+kind+`","item_id":"rs_fixture","output_index":0`+indexField+payload+`}`,
 					)
-					server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 						writeResponseSSEFixture(w, events)
 					}))
 					defer server.Close()

@@ -19,7 +19,7 @@ func TestBatchesCaptureAfterUploadRetainsFileWithoutSubmitting(t *testing.T) {
 			t.Parallel()
 			// Arrange: upload is accepted; fail only its result or actual batch request.
 			var uploads, submits atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/v1/files" {
 					uploads.Add(1)
 					writeBatchUploadFixture(w)
@@ -68,7 +68,7 @@ func TestBatchesOpaqueFileTransportCannotPromiseRequiredSourceCapture(t *testing
 	t.Parallel()
 	// Arrange: binding and transport are real; the wrapper declares no source hooks.
 	var calls atomic.Int32
-	server := httptest.NewServer(
+	server := httptest.NewTLSServer(
 		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { calls.Add(1); writeBatchUploadFixture(w) }),
 	)
 	defer server.Close()
@@ -89,7 +89,7 @@ func TestBatchesRequiredCaptureFailsBeforeUpload(t *testing.T) {
 	t.Parallel()
 	// Arrange.
 	var calls atomic.Int32
-	server := httptest.NewServer(
+	server := httptest.NewTLSServer(
 		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { calls.Add(1); writeBatchUploadFixture(w) }),
 	)
 	defer server.Close()

@@ -8,8 +8,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/anthropics/anthropic-sdk-go"
-	"github.com/anthropics/anthropic-sdk-go/option"
+	"github.com/anthropics/anthropic-sdk-go/v2"
+	"github.com/anthropics/anthropic-sdk-go/v2/option"
 	"github.com/stretchr/testify/require"
 
 	"github.com/skosovsky/prompty"
@@ -21,6 +21,7 @@ func TestNativeOutputProfileWithToolsThroughSDK(t *testing.T) {
 	// Arrange: caller-owned profile applies only to this local transport fixture.
 	requests := make(chan []byte, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		checkMessagesVersion(t, r)
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
 			http.Error(w, "fixture read failed", http.StatusBadRequest)
@@ -90,7 +91,7 @@ func TestNativeOutputPreservesForcedToolAndSourceSchema(t *testing.T) {
 	}
 	original := string(exec.ResponseFormat.Schema)
 	// Act.
-	request, err := New().Translate(exec)
+	request, err := New(WithModel("fixture")).Translate(exec)
 	// Assert.
 	require.NoError(t, err)
 	require.Equal(t, "lookup", request.ToolChoice.OfTool.Name)
@@ -106,7 +107,7 @@ func TestNativeSchemaSDKSerializationPreservesLargeInteger(t *testing.T) {
 		`{"type":"object","properties":{"x":{"type":"integer","const":9007199254740993}}}`,
 	)}
 	// Act.
-	request, err := New().Translate(exec)
+	request, err := New(WithModel("fixture")).Translate(exec)
 	require.NoError(t, err)
 	wire, err := json.Marshal(request)
 	// Assert.

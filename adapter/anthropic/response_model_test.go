@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	sdk "github.com/anthropics/anthropic-sdk-go"
-	"github.com/anthropics/anthropic-sdk-go/option"
+	sdk "github.com/anthropics/anthropic-sdk-go/v2"
+	"github.com/anthropics/anthropic-sdk-go/v2/option"
 	"github.com/stretchr/testify/require"
 
 	"github.com/skosovsky/prompty"
@@ -31,6 +31,7 @@ func TestObservedModelSourceActualSDK(t *testing.T) {
 		malformed         bool
 	}{
 		{"number", "42", "", true},
+		{"surrogate", `"a\ud800"`, "", true},
 		{"boolean", "true", "", true},
 		{"object", `{"id":"model"}`, "", true},
 		{"array", `["model"]`, "", true},
@@ -131,7 +132,7 @@ func TestObservedModelSourceActualSDKBatch(t *testing.T) {
 
 func TestObservedModelNativeSourceGuardActualSDK(t *testing.T) {
 	t.Parallel()
-	for _, model := range []string{"42", "true", "null", `{}`, `[]`} {
+	for _, model := range []string{`"a\ud800"`, "42", "true", "null", `{}`, `[]`} {
 		t.Run(model, func(t *testing.T) {
 			t.Parallel()
 			// Arrange: native message_start already requires a genuine model string.

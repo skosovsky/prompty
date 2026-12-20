@@ -132,27 +132,24 @@ func TestStructuredHelperRejectsMalformedUsageWithoutRepairOrRetry(t *testing.T)
 	require.NotErrorAs(t, err, &repair)
 }
 
-func TestToolHelperRejectsMalformedUsageBeforeHandler(t *testing.T) {
+func TestCumulativeEstimatesRemainUnknown(t *testing.T) {
 	t.Parallel()
-	// Arrange.
-	invoked := 0
-	tool, err := NewTypedTool("fn", func(_ context.Context, _ struct{}) (string, error) {
-		invoked++
-		return "fixture", nil
-	})
-	require.NoError(t, err)
-	registry := NewTypedToolRegistry()
-	require.NoError(t, RegisterTool(registry, tool))
-	exec := SimplePrompt("fixture")
-	exec.Tools = registry.Definitions()
-	invoker := &scriptedInvoker{generate: func(context.Context, *PromptExecution) (*Response, error) {
-		response := NewResponse([]ContentPart{ToolCallPart{ID: "a", Name: "fn", Args: `{}`}})
-		response.Usage = Usage{Mode: "invalid"}
-		return response, nil
-	}}
+	// Arrange. A later exchange did not report the total.
+	estimate := Usage{Mode: UsageCumulative, TotalTokens: 5}
+	confirmed := Usage{Mode: UsageCumulative, TotalTokens: 10, Known: []UsageCounter{UsageTotal}}
 	// Act.
-	_, err = ExecuteWithTypedTools(context.Background(), invoker, exec, registry)
+	initial, err := mergeUsage(Usage{}, estimate)
+	require.NoError(t, err)
+	incremented, err := mergeUsage(initial, Usage{Mode: UsageDelta, TotalTokens: 2, Known: []UsageCounter{UsageTotal}})
+	require.NoError(t, err)
+	exact, err := mergeUsage(incremented, confirmed)
+	require.NoError(t, err)
+	final, err := mergeUsage(exact, estimate)
 	// Assert.
-	require.ErrorIs(t, err, ErrUsage)
-	require.Zero(t, invoked)
+	require.NoError(t, err)
+	require.Equal(t, 5, initial.TotalTokens)
+	require.Empty(t, initial.Known)
+	require.Equal(t, 7, incremented.TotalTokens)
+	require.Empty(t, incremented.Known)
+	require.Equal(t, confirmed, final)
 }

@@ -47,6 +47,11 @@ func ValidateWireJSON(document JSONDocument, format string) error {
 	default:
 		return ErrWireFormat
 	}
+	// Reject duplicate names and malformed Unicode before decoding can replace
+	// an explicit model or turn it into an empty selector.
+	if !document.IsValid() {
+		return ErrWireFormat
+	}
 	resources := WireSchemaResources()
 	validator, err := NewJSONSchemaValidator(resources).CompileSchema(resources[uri], SchemaDialect2020)
 	if err != nil {

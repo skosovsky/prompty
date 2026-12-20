@@ -64,17 +64,15 @@ func ExampleNewCacheResources() {
 	exec := prompty.SimplePrompt("question")
 	exec.CacheResource = created.Handle
 	client := adapter.NewClient(New(append(opts, WithCacheAccountBinding("host-account"))...))
-	answer, err := client.Execute(ctx, exec)
+	answer, err := prompty.ExecuteAsText(ctx, client, exec)
 	if err != nil {
-		fmt.Println(err)
 		return
 	}
 	// Independent question reuses the same immutable remote content/config.
 	second := prompty.SimplePrompt("another independent question")
 	second.CacheResource = created.Handle
-	secondAnswer, err := client.Execute(ctx, second)
+	secondAnswer, err := prompty.ExecuteAsText(ctx, client, second)
 	if err != nil {
-		fmt.Println(err)
 		return
 	}
 	updated, err := manager.UpdateExpiry(ctx, *created.Handle, prompty.CacheResourceExpiry{TTL: 2 * time.Hour})
@@ -92,8 +90,8 @@ func ExampleNewCacheResources() {
 		fmt.Println(err)
 		return
 	}
-	fmt.Println(answer.Content[0].(prompty.TextPart).Text)
-	fmt.Println(secondAnswer.Content[0].(prompty.TextPart).Text)
+	fmt.Println(answer)
+	fmt.Println(secondAnswer)
 	fmt.Println(deleted.Handle.State)
 	// Output:
 	// answer

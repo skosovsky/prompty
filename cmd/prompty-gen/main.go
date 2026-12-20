@@ -12,7 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	yamlv3 "gopkg.in/yaml.v3"
+	yamlv4 "go.yaml.in/yaml/v4"
 
 	"github.com/skosovsky/prompty"
 	"github.com/skosovsky/prompty/manifest"
@@ -465,7 +465,7 @@ func loadManifestID(fpath string, configDir string, queries []string) (string, e
 	}
 	switch strings.ToLower(filepath.Ext(fpath)) {
 	case extYAML, extYML:
-		if err := yamlv3.Unmarshal(data, &manifestShape); err != nil {
+		if err := yamlv4.Unmarshal(data, &manifestShape); err != nil {
 			return "", fmt.Errorf("parse manifest: %w", err)
 		}
 	case extJSON:

@@ -3,14 +3,16 @@ package openai
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
-	sdk "github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
-	"github.com/openai/openai-go/v3/responses"
+	sdk "github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
+	"github.com/openai/openai-go/v4/responses"
 
 	"github.com/skosovsky/prompty"
 	"github.com/skosovsky/prompty/adapter"
@@ -51,7 +53,7 @@ func (r *Responses) preflightMode(
 	if r.base.client == nil {
 		return zero, adapter.ErrNoClient
 	}
-	if strings.TrimSpace(r.accountBinding) == "" {
+	if !utf8.ValidString(r.accountBinding) || strings.TrimSpace(r.accountBinding) == "" {
 		return zero, prompty.ErrRemoteResponseScope
 	}
 	if err := adapter.ValidateExecution(exec); err != nil {
@@ -63,16 +65,6 @@ func (r *Responses) preflightMode(
 	}
 	working := exec.Clone()
 	working.Requirements.Capabilities = append(working.Requirements.Capabilities, capabilities...)
-	settings, err := prompty.ProviderSettingsMap(working.ModelOptions)
-	if err != nil {
-		return zero, err
-	}
-	for _, key := range desc.ReasoningSettings {
-		if _, exists := settings[key]; exists {
-			working.Requirements.Capabilities = append(working.Requirements.Capabilities, prompty.CapabilityReasoning)
-			break
-		}
-	}
 	return adapter.Preflight(desc, working, mode, mode == prompty.StreamNative)
 }
 
@@ -199,6 +191,9 @@ func (r *Responses) prepareCreate(
 	if err != nil {
 		return nil, err
 	}
+	if mode == prompty.StreamNative {
+		capabilities = append(capabilities, prompty.CapabilityNativeStream)
+	}
 	report.Cache, err = adapter.PrepareCacheControls(r, exec, capabilities)
 	if err != nil {
 		return nil, err
@@ -208,7 +203,7 @@ func (r *Responses) prepareCreate(
 			return nil, err
 		}
 		if input.Previous.Status != prompty.RemoteResponseCompleted {
-			return nil, prompty.ErrRemoteResponseUnavailable
+			return nil, errors.Join(prompty.ErrRemoteResponseUnavailable, prompty.ErrStateUnavailable)
 		}
 	}
 	prepared, err := r.prepareRequest(exec, input, &report)
@@ -337,7 +332,7 @@ func (r *Responses) observe(
 	if r.base.client == nil {
 		return nil, adapter.ErrNoClient
 	}
-	if strings.TrimSpace(r.accountBinding) == "" {
+	if !utf8.ValidString(r.accountBinding) || strings.TrimSpace(r.accountBinding) == "" {
 		return nil, prompty.ErrRemoteResponseScope
 	}
 	report, err := adapter.PreflightOperation(r.RuntimeDescriptor(), handle.Identity.Model,
@@ -360,7 +355,14 @@ func (r *Responses) observe(
 	if err != nil {
 		return nil, err
 	}
-	result := &prompty.RemoteResponseResult{Response: nil, Handle: &handle, Diagnostics: report}
+	// The previous observation is input evidence only. An unsuccessful
+	// re-read cannot return it as a newly verified continuation binding.
+	observed := prompty.CloneRemoteResponseHandle(handle)
+	if observed.Status == prompty.RemoteResponseCompleted {
+		observed.Status = prompty.RemoteResponseUnknown
+		observed.ToolCalls = nil
+	}
+	result := &prompty.RemoteResponseResult{Response: nil, Handle: &observed, Diagnostics: report}
 	capture, err := newResponseCapture(operation, report, selected.Capture, selected.Binding)
 	if err != nil {
 		return result, err
@@ -406,13 +408,32 @@ func (r *Responses) observe(
 			return capture.finish(ctx, result, prompty.ErrRemoteResponseUnavailable)
 		}
 		if cancel {
-			handle.Status = prompty.RemoteResponseUnknown
+			observed.Status = prompty.RemoteResponseUnknown
+			observed.ToolCalls = nil
 			return capture.finish(ctx, result, errors.Join(prompty.ErrRemoteResponseUnknown, ctx.Err()))
 		}
 		return capture.finish(ctx, result, errors.Join(prompty.ErrRemoteResponseUnavailable, ctx.Err()))
 	}
 	result, err = parseRemoteResponse(raw, handle, result, schema, tools)
+	err = errors.Join(err, checkObservedBindings(handle, result))
 	return capture.finish(ctx, result, err)
 }
 
 var _ prompty.RemoteResponseManager = (*Responses)(nil)
+
+func checkObservedBindings(handle prompty.RemoteResponseHandle, result *prompty.RemoteResponseResult) error {
+	// A second observation cannot replace an already bound function turn.
+	if handle.Status == prompty.RemoteResponseCompleted && result.Handle != nil &&
+		(result.Handle.Status != handle.Status || !maps.Equal(handle.ToolCalls, result.Handle.ToolCalls)) {
+		result.Handle.Status = prompty.RemoteResponseUnknown
+		result.Handle.ToolCalls = nil
+		if result.Response != nil {
+			result.Response.ContinuationUnavailable = true
+			if result.Response.Outcome != prompty.OutcomeRefusal {
+				result.Response.Outcome = prompty.OutcomeIncomplete
+			}
+		}
+		return prompty.ErrRemoteResponse
+	}
+	return nil
+}

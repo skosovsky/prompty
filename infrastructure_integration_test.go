@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/skosovsky/prompty/internal/fixturegit"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -22,9 +24,20 @@ type releaseFixture struct {
 
 func fixtureCommand(t *testing.T, dir, program string, args ...string) string {
 	t.Helper()
+	if program == "git" {
+		args = append(
+			[]string{"-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false", "-c", "push.gpgSign=false"},
+			args...)
+	}
 	cmd := exec.CommandContext(t.Context(), program, args...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GOWORK=off", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
+	cmd.Env = append(
+		fixturegit.Env(),
+		"GOWORK=off",
+		"MAKEFLAGS=",
+		"MAKEOVERRIDES=",
+		"MODULES=",
+	)
 	output, err := cmd.CombinedOutput()
 	require.NoError(t, err, "%s %v: %s", program, args, output)
 	return strings.TrimSpace(string(output))
@@ -53,32 +66,47 @@ func newReleaseFixture(t *testing.T) releaseFixture {
 	script, err := os.ReadFile("scripts/release.sh")
 	require.NoError(t, err)
 	fixtureWrite(t, filepath.Join(f.repo, "scripts/release.sh"), string(script))
+	graph, err := os.ReadFile("scripts/release_graph.py")
+	require.NoError(t, err)
+	fixtureWrite(t, filepath.Join(f.repo, "scripts/release_graph.py"), string(graph))
+	fixtureWrite(t, filepath.Join(f.repo, "library.go"), "package library\n")
+	fixtureWrite(
+		t,
+		filepath.Join(f.repo, "extensions/widget/widget.go"),
+		"package widget\nimport _ \"example.invalid/library\"\n",
+	)
 	makefile, err := os.ReadFile("Makefile")
 	require.NoError(t, err)
 	// Keep production discovery; lightweight source gates isolate the Git protocol.
 	lines := strings.Split(string(makefile), "\n")
+	_, release, found := strings.Cut(string(makefile), "\nrelease:\n")
+	require.True(t, found)
+	require.NoError(t, os.Chmod(filepath.Join(f.repo, "scripts/release.sh"), 0o755))
 	fixtureWrite(t, filepath.Join(f.repo, "Makefile"), strings.Join(lines[:2], "\n")+`
 modules:
 	@printf '%s\n' $(MODULES)
-lint test test-integration test-e2e:
+lint test test-integration test-e2e test-live vuln cover fuzz bench:
+	@echo $@ >> ../steps
+	@test "$@" != "$$FAIL_STEP"
 	@test -z "$$PROMPTY_RELEASE_FAIL_GATE"
-`)
-	fixtureWrite(t, filepath.Join(f.repo, "go.mod"), "module example.invalid/library\n\ngo 1.27.2\n")
+release:
+`+release)
+	fixtureWrite(t, filepath.Join(f.repo, "go.mod"), "module example.invalid/library\n\ngo 1.27.5\n")
 	fixtureWrite(
 		t,
 		filepath.Join(f.repo, "extensions/widget/go.mod"),
-		"module example.invalid/library/extensions/widget\n\ngo 1.27.2\n\nrequire example.invalid/library v0.0.0\n\nreplace example.invalid/library => ../..\n",
+		"module example.invalid/library/extensions/widget\n\ngo 1.27.5\n\nrequire example.invalid/library v0.0.0\n\nreplace example.invalid/library => ../..\n",
 	)
 	fixtureWrite(t, filepath.Join(f.repo, ".hidden/go.mod"), "module ignored.invalid/hidden\n")
 	fixtureWrite(t, filepath.Join(f.repo, "vendor/ignored/go.mod"), "module ignored.invalid/vendor\n")
 	fixtureCommand(t, f.repo, "git", "add", ".")
-	fixtureCommand(t, f.repo, "git", "commit", "-m", "base")
+	fixtureCommand(t, f.repo, "git", "commit", "--no-gpg-sign", "-m", "base")
 	f.base = fixtureCommand(t, f.repo, "git", "rev-parse", "HEAD")
 	fixtureCommand(t, f.repo, "git", "remote", "add", "origin", f.remote)
-	fixtureCommand(t, f.repo, "git", "push", "origin", "main")
+	fixtureCommand(t, f.repo, "git", "push", "--no-signed", "origin", "main")
 	fixtureWrite(t, filepath.Join(f.repo, "source.txt"), "selected source\n")
 	fixtureCommand(t, f.repo, "git", "add", "source.txt")
-	fixtureCommand(t, f.repo, "git", "commit", "-m", "source")
+	fixtureCommand(t, f.repo, "git", "commit", "--no-gpg-sign", "-m", "source")
 	f.source = fixtureCommand(t, f.repo, "git", "rev-parse", "HEAD")
 	return f
 }
@@ -87,8 +115,16 @@ func (f releaseFixture) run(t *testing.T, operation, answer string, extraEnv ...
 	t.Helper()
 	// /bin/bash exercises macOS's supported system Bash 3.2 and Linux's Bash.
 	cmd := exec.CommandContext(t.Context(), "/bin/bash", "scripts/release.sh", operation)
+	if operation == "break" {
+		cmd = exec.CommandContext(t.Context(), "make", "release", "RELEASE_SOURCE="+f.source)
+	}
 	cmd.Dir = f.repo
-	cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
+	cmd.Env = append(
+		fixturegit.Env(),
+		"MAKEFLAGS=",
+		"MAKEOVERRIDES=",
+		"MODULES=",
+	)
 	cmd.Env = append(cmd.Env, extraEnv...)
 	cmd.Stdin = strings.NewReader(answer)
 	output, err := cmd.CombinedOutput()
@@ -123,7 +159,7 @@ func (f releaseFixture) verifyPublication(t *testing.T, candidate string) {
 	assert.Empty(t, fixtureCommand(t, f.repo, "git", "tag", "--list"))
 	assert.Equal(
 		t,
-		"extensions/widget/go.mod",
+		"extensions/widget/go.mod\nextensions/widget/go.sum",
 		fixtureCommand(t, f.remote, "git", "diff", "--name-only", f.source, candidate),
 	)
 }
@@ -231,9 +267,9 @@ func TestIntegrationReleaseTagCollision(t *testing.T) {
 func TestIntegrationReleaseRejectsWrongModulePath(t *testing.T) {
 	// Arrange.
 	f := newReleaseFixture(t)
-	fixtureWrite(t, filepath.Join(f.repo, "extensions/widget/go.mod"), "module example.invalid/wrong\n\ngo 1.27.2\n")
+	fixtureWrite(t, filepath.Join(f.repo, "extensions/widget/go.mod"), "module example.invalid/wrong\n\ngo 1.27.5\n")
 	fixtureCommand(t, f.repo, "git", "add", ".")
-	fixtureCommand(t, f.repo, "git", "commit", "-m", "wrong module")
+	fixtureCommand(t, f.repo, "git", "commit", "--no-gpg-sign", "-m", "wrong module")
 	// Act.
 	output, err := f.run(t, "patch", "y\n")
 	// Assert.
@@ -241,4 +277,305 @@ func TestIntegrationReleaseRejectsWrongModulePath(t *testing.T) {
 	assert.Contains(t, output, "unexpected module path")
 	assert.Equal(t, f.base, fixtureCommand(t, f.remote, "git", "rev-parse", "main"))
 	assert.Empty(t, fixtureCommand(t, f.remote, "git", "tag", "--list"))
+}
+
+func (f releaseFixture) commit(t *testing.T, file, content string) string {
+	t.Helper()
+	fixtureWrite(t, filepath.Join(f.repo, file), content)
+	fixtureCommand(t, f.repo, "git", "add", file)
+	fixtureCommand(t, f.repo, "git", "commit", "--no-gpg-sign", "-m", "fixture")
+	return fixtureCommand(t, f.repo, "git", "rev-parse", "HEAD")
+}
+
+func TestIntegrationReleaseBreak(t *testing.T) {
+	// Arrange.
+	f := newReleaseFixture(t)
+	fixtureCommand(t, f.remote, "git", "update-ref", "refs/tags/v0.17.3", f.base)
+	fixtureCommand(t, f.remote, "git", "update-ref", "refs/tags/demo/refs/tags/v0.81.0", f.base)
+	f.source = f.commit(t, "docs/releases/v0.18.0/NOTICE.md", "# v0.18.0\n")
+	for _, key := range []string{"commit.gpgSign", "tag.gpgSign", "push.gpgSign"} {
+		fixtureCommand(t, f.repo, "git", "config", key, "true")
+	}
+	fixtureCommand(t, f.repo, "git", "config", "gpg.program", "/nonexistent/signer")
+	before := fixtureCommand(t, f.remote, "git", "show-ref")
+
+	// Act.
+	output, err := f.run(t, "break", "n\n")
+
+	// Assert.
+	require.Error(t, err)
+	require.Contains(t, output, "aborted; candidate retained")
+	require.Equal(t, before, fixtureCommand(t, f.remote, "git", "show-ref"))
+	candidate := f.record(t, "candidate")
+	require.NotEqual(t, f.source, candidate)
+	require.Contains(t, f.record(t, "verified"), candidate)
+	steps := f.record(t, "steps")
+	require.Contains(t, steps, "lint\ntest\ntest-integration\ntest-e2e\ntest-live\nvuln\ncover\nfuzz\nbench")
+	output, err = f.run(t, "resume", "y\n", "FAIL_STEP=test-live")
+	require.NoError(t, err, output)
+	assert.Equal(t, steps, f.record(t, "steps"))
+	assert.Equal(t, f.source, fixtureCommand(t, f.remote, "git", "rev-parse", "main"))
+	for _, ref := range []string{"v0.18.0", "extensions/widget/v0.18.0"} {
+		assert.Equal(t, candidate, fixtureCommand(t, f.remote, "git", "rev-parse", "refs/tags/"+ref))
+	}
+	assert.NotContains(t, fixtureCommand(t, f.remote, "git", "cat-file", "commit", candidate), "gpgsig")
+	assert.Equal(t, "complete", f.record(t, "status"))
+}
+
+func TestIntegrationReleasePreflight(t *testing.T) {
+	for _, tc := range []struct{ name, want string }{
+		{"notice", "NOTICE"}, {"wrong-version", "NOTICE"}, {"prerelease", "NOTICE"}, {"index", "clean"}, {"corrupt-index", "status failed"}, {"diverged", "fast-forward"},
+		{"insteadOf", "URL rewrite"}, {"pushInsteadOf", "URL rewrite"},
+		{"collision", "tag collision"}, {"manifest", "go.mod"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Arrange.
+			f := newReleaseFixture(t)
+			op := "patch"
+			switch tc.name {
+			case "notice":
+				op = "break"
+			case "wrong-version", "prerelease":
+				op = "break"
+				version := "v0.1.01"
+				if tc.name == "prerelease" {
+					version = "v0.1.0-rc.1"
+				}
+				f.source = f.commit(t, "docs/releases/v0.1.0/NOTICE.md", "# "+version+"\n")
+			case "corrupt-index":
+				fixtureWrite(t, filepath.Join(f.repo, ".git/index"), "broken")
+			case "index":
+				fixtureWrite(t, filepath.Join(f.repo, "dirty"), "index")
+				fixtureCommand(t, f.repo, "git", "add", "dirty")
+			case "diverged":
+				fixtureCommand(t, f.repo, "git", "push", "--no-signed", "origin", "main")
+				f.commit(t, "new", "new")
+				fixtureCommand(t, f.repo, "git", "push", "--no-signed", "origin", "main")
+				fixtureCommand(t, f.repo, "git", "switch", "-c", "old", f.source)
+				fixtureCommand(t, f.repo, "git", "branch", "-m", "main", "ahead")
+				fixtureCommand(t, f.repo, "git", "branch", "-m", "main")
+			case "insteadOf", "pushInsteadOf":
+				fixtureCommand(t, f.repo, "git", "config", "url.ssh://invalid/."+tc.name, f.remote)
+			case "collision":
+				fixtureCommand(t, f.remote, "git", "update-ref", "refs/tags/extensions/widget/v0.0.1", f.base)
+			case "manifest":
+				f.commit(t, "extensions/widget/go.mod", "invalid\n")
+			}
+			before := fixtureCommand(t, f.remote, "git", "show-ref")
+			// Act.
+			output, err := f.run(t, op, "y\n", "GIT_SSH_COMMAND=/nonexistent/ssh")
+			// Assert.
+			require.Error(t, err)
+			require.Contains(t, output, tc.want)
+			assert.Equal(t, before, fixtureCommand(t, f.remote, "git", "show-ref"))
+			assert.NoDirExists(t, filepath.Join(f.repo, ".git/library-releases/active"))
+			leftovers, globErr := filepath.Glob(filepath.Join(f.repo, ".git/library-releases/preflight.*"))
+			require.NoError(t, globErr)
+			assert.Empty(t, leftovers)
+		})
+	}
+}
+
+func TestIntegrationReleaseInterruptedGate(t *testing.T) {
+	// Arrange.
+	f := newReleaseFixture(t)
+	before := fixtureCommand(t, f.remote, "git", "show-ref")
+	// Act.
+	output, err := f.run(t, "patch", "y\n", "FAIL_STEP=bench")
+	// Assert.
+	require.Error(t, err, output)
+	candidate := f.record(t, "candidate")
+	require.Equal(t, before, fixtureCommand(t, f.remote, "git", "show-ref"))
+	output, err = f.run(t, "resume", "y\n", "FAIL_STEP=test-live")
+	require.Error(t, err, output)
+	require.Equal(t, before, fixtureCommand(t, f.remote, "git", "show-ref"))
+	output, err = f.run(t, "resume", "y\n")
+	require.NoError(t, err, output)
+	f.verifyPublication(t, candidate)
+}
+
+func TestIntegrationReleaseDamagedPreparation(t *testing.T) {
+	// Arrange.
+	f := newReleaseFixture(t)
+	before := fixtureCommand(t, f.remote, "git", "show-ref")
+	output, err := f.run(t, "patch", "", "FAIL_STEP=lint")
+	require.Error(t, err, output)
+	active := filepath.Join(f.repo, ".git/library-releases/active")
+	fixtureWrite(t, filepath.Join(active, "checkout/go.mod"), "incomplete\n")
+
+	// Act.
+	output, err = f.run(t, "abandon", "")
+
+	// Assert.
+	require.NoError(t, err, output)
+	require.NoDirExists(t, active)
+	require.Equal(t, before, fixtureCommand(t, f.remote, "git", "show-ref"))
+	matches, err := filepath.Glob(
+		filepath.Join(f.repo, ".git/library-releases/history/abandoned.*/transaction/checkout/go.mod"),
+	)
+	require.NoError(t, err)
+	require.Len(t, matches, 1)
+	data, err := os.ReadFile(matches[0])
+	require.NoError(t, err)
+	require.Equal(t, "incomplete\n", string(data))
+}
+
+func TestIntegrationReleaseBadGraph(t *testing.T) {
+	// Arrange.
+	f := newReleaseFixture(t)
+	f.commit(t, "extensions/widget/widget.go", "package widget\nimport _ \"example.invalid/library/missing\"\n")
+	before := fixtureCommand(t, f.remote, "git", "show-ref")
+	// Act.
+	output, err := f.run(t, "patch", "y\n")
+	// Assert.
+	require.Error(t, err, output)
+	require.Contains(t, output, "missing")
+	require.Equal(t, before, fixtureCommand(t, f.remote, "git", "show-ref"))
+	output, err = f.run(t, "abandon", "")
+	require.NoError(t, err, output)
+	f.source = f.commit(t, "extensions/widget/widget.go", "package widget\nimport _ \"example.invalid/library\"\n")
+	output, err = f.run(t, "patch", "y\n")
+	require.NoError(t, err, output)
+	f.verifyPublication(t, f.record(t, "candidate"))
+}
+
+func TestIntegrationReleaseTamper(t *testing.T) {
+	// Arrange.
+	f := newReleaseFixture(t)
+	output, err := f.run(t, "patch", "n\n")
+	require.Error(t, err)
+	require.Contains(t, output, "aborted; candidate retained")
+	state := filepath.Join(f.repo, ".git/library-releases/active")
+	before := fixtureCommand(t, f.remote, "git", "show-ref")
+	receipt := f.record(t, "verified")
+	candidate := f.record(t, "candidate")
+
+	// Act and assert each independent modification.
+	for _, tc := range []struct{ field, original, changed, reason string }{
+		{"verified", receipt, strings.ReplaceAll(receipt, candidate, f.source), "verification mismatch"},
+		{"verified", receipt, receipt + "\nextra", "verification mismatch"},
+		{"candidate", candidate, f.source, "candidate identity changed"},
+		{"remote", f.record(t, "remote"), f.repo, "destination changed"},
+	} {
+		fixtureWrite(t, filepath.Join(state, tc.field), tc.changed+"\n")
+		output, err = f.run(t, "resume", "y\n")
+		require.Error(t, err)
+		require.Contains(t, output, tc.reason)
+		require.Equal(t, before, fixtureCommand(t, f.remote, "git", "show-ref"))
+		fixtureWrite(t, filepath.Join(state, tc.field), tc.original+"\n")
+	}
+
+	// A newer remote version cannot be silently rebased under the pending bump.
+	fixtureCommand(t, f.remote, "git", "update-ref", "refs/tags/v0.1.0", f.base)
+	before = fixtureCommand(t, f.remote, "git", "show-ref")
+	output, err = f.run(t, "resume", "y\n")
+	require.Error(t, err)
+	require.Contains(t, output, "remote release version changed")
+	require.Equal(t, before, fixtureCommand(t, f.remote, "git", "show-ref"))
+}
+
+func TestIntegrationReleaseURLAlias(t *testing.T) {
+	// Arrange. Only inspect local Git configuration. Never contact this URL.
+	f := newReleaseFixture(t)
+	const url = "https://github.com/skosovsky/prompty.git"
+	fixtureCommand(t, f.repo, "git", "config", "remote."+url+".url", url)
+	fixtureCommand(t, f.repo, "git", "config", "remote."+url+".pushurl", f.remote)
+	cmd := exec.CommandContext(t.Context(), "python3", "scripts/release_graph.py", "url", f.repo, url)
+	cmd.Dir = f.repo
+	cmd.Env = fixturegit.Env()
+
+	// Act.
+	output, err := cmd.CombinedOutput()
+
+	// Assert.
+	require.Error(t, err)
+	assert.Contains(t, string(output), "remote alias")
+}
+
+func TestIntegrationReleaseTruncatedRefs(t *testing.T) {
+	// Arrange. Main already contains source but no tags were delivered.
+	f := newReleaseFixture(t)
+	fixtureCommand(t, f.repo, "git", "push", "--no-signed", "origin", "main")
+	output, err := f.run(t, "patch", "n\n")
+	require.Error(t, err)
+	require.Contains(t, output, "aborted; candidate retained")
+	fixtureWrite(t, filepath.Join(f.repo, ".git/library-releases/active/refs"), "")
+
+	// Act.
+	output, err = f.run(t, "inspect", "")
+
+	// Assert.
+	require.Error(t, err, output)
+	assert.NotEqual(t, "complete", f.record(t, "status"))
+	assert.Empty(t, fixtureCommand(t, f.remote, "git", "tag", "--list"))
+}
+
+func TestIntegrationReleasePartialMain(t *testing.T) {
+	// Arrange. Only main has advanced after an attempted publication.
+	f := newReleaseFixture(t)
+	output, err := f.run(t, "patch", "n\n")
+	require.Error(t, err)
+	require.Contains(t, output, "aborted; candidate retained")
+	state := filepath.Join(f.repo, ".git/library-releases/active")
+	fixtureWrite(t, filepath.Join(state, "attempted"), "yes\n")
+	fixtureWrite(t, filepath.Join(state, "status"), "unknown\n")
+	fixtureCommand(t, f.repo, "git", "push", "--no-signed", "origin", "main")
+
+	// Act.
+	output, err = f.run(t, "inspect", "")
+
+	// Assert.
+	require.NoError(t, err, output)
+	require.Contains(t, output, "status: partial")
+	output, err = f.run(t, "resume", "y\n")
+	require.Error(t, err, output)
+	assert.Empty(t, fixtureCommand(t, f.remote, "git", "tag", "--list"))
+}
+
+func TestIntegrationReleaseInvalidLeafArchive(t *testing.T) {
+	// Arrange. The leaf compiles from disk but its archive is invalid for Go consumers.
+	f := newReleaseFixture(t)
+	f.commit(t, "extensions/widget/nonportable?.txt", "fixture")
+	before := fixtureCommand(t, f.remote, "git", "show-ref")
+
+	// Act.
+	output, err := f.run(t, "patch", "y\n")
+
+	// Assert.
+	require.Error(t, err)
+	require.Contains(t, output, "nonportable")
+	assert.Equal(t, before, fixtureCommand(t, f.remote, "git", "show-ref"))
+}
+
+func TestIntegrationReleasePortableCheckout(t *testing.T) {
+	// Arrange. Go exports module archives with LF even when user checkouts use CRLF.
+	f := newReleaseFixture(t)
+	config := filepath.Join(t.TempDir(), "fixture.config")
+	fixtureWrite(t, config, "[core]\n\tautocrlf = true\n\teol = crlf\n")
+
+	// Act.
+	output, err := f.run(t, "patch", "n\n", "GIT_CONFIG_GLOBAL="+config)
+
+	// Assert.
+	require.Error(t, err)
+	require.Contains(t, output, "aborted; candidate retained")
+	data, err := os.ReadFile(filepath.Join(f.repo, ".git/library-releases/active/checkout/library.go"))
+	require.NoError(t, err)
+	assert.Equal(t, "package library\n", string(data))
+}
+
+func TestIntegrationFixtureIndexIsolation(t *testing.T) {
+	// Arrange.
+	dir := t.TempDir()
+	index := filepath.Join(t.TempDir(), "external-index")
+	t.Setenv("GIT_INDEX_FILE", index)
+	fixtureWrite(t, filepath.Join(dir, "demo"), "demo")
+
+	// Act.
+	fixtureCommand(t, dir, "git", "init", "-b", "main")
+	fixtureCommand(t, dir, "git", "add", "demo")
+
+	// Assert.
+	require.FileExists(t, filepath.Join(dir, ".git", "index"))
+	require.NoFileExists(t, index)
 }

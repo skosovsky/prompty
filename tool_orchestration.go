@@ -2,138 +2,55 @@ package prompty
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"unicode/utf8"
+
+	"github.com/skosovsky/prompty/internal/toolcheck"
 )
 
-// ToolInvoker is a JSON-only one-shot handler port. It does not receive call IDs
-// or interpret lifecycle controls; use a full Response for host-owned dispatch.
-type ToolInvoker interface {
-	ToolValidator
-	InvokeTool(ctx context.Context, name string, argsJSON string) (json.RawMessage, error)
-}
-
-// ExecuteWithTypedTools performs one model call, validates tool args, and invokes handlers.
-func ExecuteWithTypedTools(
+func validateToolBatch(
 	ctx context.Context,
-	invoker Invoker,
-	exec *PromptExecution,
-	tools ToolInvoker,
-) (*PromptExecution, error) {
-	if invoker == nil {
-		return nil, errors.New("typed tools: invoker is nil")
-	}
-	if exec == nil {
-		return nil, errors.New("typed tools: execution is nil")
-	}
-	if tools == nil {
-		return nil, errors.New("typed tools: tool invoker is nil")
-	}
-
-	workExec := clonePromptExecution(exec)
-	if contextErr := ctx.Err(); contextErr != nil {
-		return workExec, contextErr
-	}
-	if err := ValidateExecutionToolScope(workExec); err != nil {
-		return workExec, err
-	}
-	schemas, err := compileToolSchemas(workExec)
-	if err != nil {
-		return workExec, err
-	}
-	if contextErr := ctx.Err(); contextErr != nil {
-		return workExec, contextErr
-	}
-	if scopeErr := ValidateExecutionToolScope(workExec); scopeErr != nil {
-		return workExec, scopeErr
-	}
-	resp, err := invoker.Execute(ctx, workExec.Clone())
-	if dispatchErr := errors.Join(err, ctx.Err()); dispatchErr != nil {
-		return workExec, &ToolDispatchError{Response: cloneResponse(resp), Err: dispatchErr}
-	}
-	toolCalls, err := admitToolCalls(ctx, workExec, cloneResponse(resp), tools, schemas)
-	if err != nil {
-		return workExec, err
-	}
-	assistantMsg, err := resp.AssistantMessage()
-	if err != nil {
-		return workExec, &ToolDispatchError{Response: cloneResponse(resp), Err: err}
-	}
-	if len(toolCalls) == 0 {
-		return workExec.AddMessage(assistantMsg), ctx.Err()
-	}
-
-	return invokeToolBatch(ctx, workExec.AddMessage(assistantMsg), toolCalls, tools)
-}
-
-func invokeToolBatch(
-	ctx context.Context,
-	updated *PromptExecution,
-	toolCalls []ToolCallPart,
-	tools ToolInvoker,
-) (*PromptExecution, error) {
-	invokeErrs := make([]error, 0, len(toolCalls))
-	for _, toolCall := range toolCalls {
-		if err := ctx.Err(); err != nil {
-			return updated, errors.Join(append(invokeErrs, err)...)
-		}
-		if err := ValidateExecutionToolScope(updated); err != nil {
-			return updated, errors.Join(append(invokeErrs, err)...)
-		}
-		result, invokeErr := tools.InvokeTool(ctx, toolCall.Name, toolCall.Args)
-		invokeErr = errors.Join(invokeErr, ctx.Err())
-		invokeErrs = append(invokeErrs, invokeErr)
-		var resultPart ContentPart
-		if invokeErr != nil {
-			text := toolResultText(result)
-			if len(result) == 0 {
-				text = invokeErr.Error()
-			}
-			resultPart = newToolResultPart(toolCall.ID, toolCall.Name, text, true)
-		} else {
-			text := toolResultText(result)
-			resultPart = newToolResultPart(toolCall.ID, toolCall.Name, text, false)
-		}
-		updated = updated.AddMessage(newToolMessageWithContent([]ContentPart{resultPart}))
-		if cancelErr := ctx.Err(); cancelErr != nil {
-			return updated, errors.Join(append(invokeErrs, cancelErr)...)
-		}
-	}
-	if joined := errors.Join(invokeErrs...); joined != nil {
-		return updated, fmt.Errorf("typed tools: invoke failed: %w", joined)
-	}
-	return updated, nil
-}
-
-func validateToolBatch(calls []ToolCallPart, schemas map[string]ValueValidator, tools ToolValidator) ([]error, error) {
+	calls []ToolCallPart,
+	schemas map[string]ValueValidator,
+	tools ToolValidator,
+) []error {
 	callErrs := make([]error, len(calls))
 	for i, call := range calls {
+		if ctx.Err() != nil {
+			break
+		}
 		validator, exists := schemas[call.Name]
 		if !exists || validator == nil {
 			callErrs[i] = &ToolScopeError{Tool: call.Name, Reason: "missing execution schema"}
 			continue
 		}
 		callErrs[i] = validator.ValidateJSON(JSONDocument(call.Args))
-		if callErrs[i] == nil {
+		if callErrs[i] == nil && ctx.Err() == nil {
 			callErrs[i] = tools.ValidateToolCall(call.Name, call.Args)
 		}
 	}
-	return callErrs, errors.Join(callErrs...)
+	return callErrs
 }
 
 // A definition without parameter constraints still requires a JSON object.
 // Every declared schema is compiled before invocation; registry schemas cannot
 // substitute for the execution's original, caller-owned constraints.
-func compileToolSchemas(exec *PromptExecution) (map[string]ValueValidator, error) {
+func compileToolSchemas(ctx context.Context, exec *PromptExecution) (map[string]ValueValidator, error) {
 	compiler := exec.Validator
 	if compiler == nil {
 		compiler = NewJSONSchemaValidator(nil)
+	} else if toolcheck.Missing(compiler) {
+		return nil, ErrSchemaValidatorRequired
 	}
 	compiled := make(map[string]ValueValidator, len(exec.Tools))
 	for _, definition := range exec.Tools {
+		if err := toolcheck.Err(ctx); err != nil {
+			return nil, err
+		}
 		if definition.Name == "" {
 			return nil, &ToolScopeError{Tool: "", Reason: "empty tool definition name"}
 		}
@@ -148,7 +65,7 @@ func compileToolSchemas(exec *PromptExecution) (map[string]ValueValidator, error
 		if err != nil {
 			return nil, fmt.Errorf("tool %q schema: %w", definition.Name, err)
 		}
-		if validator == nil {
+		if toolcheck.Missing(validator) {
 			return nil, ErrSchemaValidatorRequired
 		}
 		compiled[definition.Name] = validator
@@ -171,15 +88,12 @@ func (e *ToolScopeError) Error() string {
 func (*ToolScopeError) Unwrap() error { return ErrToolScope }
 
 func validateResponseToolScope(exec *PromptExecution, response *Response) error {
-	parts := response.Content
-	names := make(map[string]int)
-	for _, part := range parts {
-		if call, ok := toolCallPartValue(part); ok {
-			names[call.Name]++
-		}
+	names, err := responseCallNames(response)
+	if err != nil {
+		return err
 	}
+	parts := response.Content
 	allowed := toolDefinitionsByName(exec.Tools)
-	seen := make(map[string]bool)
 	for _, part := range parts {
 		call, ok := toolCallPartValue(part)
 		if !ok {
@@ -195,13 +109,11 @@ func validateResponseToolScope(exec *PromptExecution, response *Response) error 
 			call.Args == "" || call.ArgsChunk != "") {
 			return &ToolScopeError{Tool: call.Name, Reason: "unconfirmed or ambiguous ID-less tool correlation"}
 		}
-		// Full responses contain complete calls, not stream fragments. Never merge
-		// duplicate full calls, which could hide an unexpected second side effect.
-		if call.ID != "" {
-			if seen[call.ID] {
-				return &ToolScopeError{Tool: call.Name, Reason: "duplicate tool call ID"}
-			}
-			seen[call.ID] = true
+		if call.ArgsChunk != "" || !jsontext.Value(call.Args).IsValid() {
+			return ErrIncompleteToolCallArgs
+		}
+		if !validCallIdentity(call) {
+			return &ToolScopeError{Tool: call.Name, Reason: "invalid call identity"}
 		}
 	}
 	return nil
@@ -220,38 +132,136 @@ func checkedToolNameCorrelation(exec *PromptExecution, report ExecutionDiagnosti
 	if exec.ModelOptions != nil && exec.ModelOptions.Model != "" && exec.ModelOptions.Model != report.Profile.Model {
 		return false
 	}
-	if profile := exec.Requirements.Override; profile != nil {
-		if ValidateCapabilityProfile(*profile) != nil || profile.Identity != report.Profile ||
-			profile.Capabilities[CapabilityTools] != CapabilitySupported ||
-			profile.Capabilities[CapabilityToolNameCorrelation] != CapabilitySupported {
+	profile := exec.Requirements.Override
+	if profile != nil && (ValidateCapabilityProfile(*profile) != nil || profile.Identity != report.Profile) {
+		return false
+	}
+	evidence := correlationChecks(report.Checks)
+	if evidence == nil || !correlationMIME(exec, evidence.media) || !correlationOptions(profile, evidence.options) {
+		return false
+	}
+	checked := evidence.capabilities
+	for _, key := range correlationRequirements(exec) {
+		if checked[key] != 1 || (profile != nil && profile.Capabilities[key] != CapabilitySupported) {
 			return false
 		}
 	}
-	return checkedToolCapability(report, CapabilityTools) &&
-		checkedToolCapability(report, CapabilityToolNameCorrelation)
+	return correlationCache(exec, report, checked) && (profile == nil || !forbiddenCorrelation(profile, checked))
 }
 
-func checkedToolCapability(report ExecutionDiagnostics, capability string) bool {
-	checks := 0
-	for _, check := range report.Checks {
-		if check.Requirement != capability {
+// Always derive required evidence from the request. A partial report must not
+// turn a forbidden combination into a supported one.
+func correlationRequirements(exec *PromptExecution) []string {
+	required := append(slices.Clone(exec.Requirements.Capabilities), CapabilityTools, CapabilityToolNameCorrelation)
+	if exec.ForcedTool != "" {
+		required = append(required, CapabilityForcedToolSelection)
+	}
+	if exec.CacheResource != nil {
+		required = append(required, CapabilityCacheReuse)
+	}
+	if exec.ResponseFormat != nil {
+		if exec.Requirements.OutputMode == OutputSyntheticTool {
+			required = append(required, CapabilitySyntheticOutput, CapabilityForcedToolSelection)
+		} else {
+			required = append(required, CapabilityStructuredOutput)
+		}
+	}
+	for _, message := range exec.Messages {
+		if len(message.ProviderState) > 0 || message.ContinuationUnavailable ||
+			slices.ContainsFunc(message.MessageAnnotations, func(a MessageAnnotation) bool { return a.Required }) {
+			required = append(required, CapabilityProviderState)
+			break
+		}
+	}
+	return required
+}
+
+func forbiddenCorrelation(profile *CapabilityProfile, checked map[string]int) bool {
+	for _, combination := range profile.ForbiddenCombinations {
+		if len(combination) > 0 &&
+			!slices.ContainsFunc(combination, func(name string) bool { return checked[name] == 0 }) {
+			return true
+		}
+	}
+	return false
+}
+
+func responseCallNames(response *Response) (map[string]int, error) {
+	parts := response.Content
+	seen := make(map[string]bool)
+	names := make(map[string]int)
+	for _, part := range parts {
+		if part == nil || isNilStructuredValue(part) {
+			return nil, &ToolScopeError{Tool: "", Reason: "nil response part"}
+		}
+		switch part.(type) {
+		case ToolResultPart, *ToolResultPart:
+			return nil, &ToolScopeError{Tool: "", Reason: "tool results are not assistant content"}
+		}
+		if call, ok := toolCallPartValue(part); ok {
+			names[call.Name]++
+			// Full responses contain complete calls, not stream fragments. Never merge
+			// duplicate full calls, which could hide an unexpected second side effect.
+			if call.ID != "" {
+				if seen[call.ID] {
+					return nil, &ToolScopeError{Tool: call.Name, Reason: "duplicate tool call ID"}
+				}
+				seen[call.ID] = true
+			}
+		}
+	}
+	if len(names) == 0 && response.Outcome == OutcomeToolCalls {
+		return nil, &ToolScopeError{Tool: "", Reason: "missing tool calls"}
+	}
+	return names, nil
+}
+
+func validCallIdentity(call ToolCallPart) bool {
+	return utf8.ValidString(call.Name) && utf8.ValidString(call.ID) &&
+		(call.ID == "" || strings.TrimSpace(call.ID) != "")
+}
+
+func correlationMIME(exec *PromptExecution, checked map[string]int) bool {
+	profile := exec.Requirements.Override
+	for _, mime := range exec.Requirements.OutputMIME {
+		if !validBindingText(mime) || !consumeCheck(checked, "output_mime:"+mime) ||
+			(profile != nil && !slices.Contains(profile.OutputMIME, mime)) {
+			return false
+		}
+	}
+	for _, message := range exec.Messages {
+		if !checkedMedia(message.Content, profile, checked) {
+			return false
+		}
+	}
+	return true
+}
+
+func checkedMedia(parts []ContentPart, profile *CapabilityProfile, checked map[string]int) bool {
+	for _, part := range parts {
+		var mime string
+		switch x := part.(type) {
+		case MediaPart:
+			mime = x.MIMEType
+		case *MediaPart:
+			mime = x.MIMEType
+		case ToolResultPart:
+			if !checkedMedia(x.Content, profile, checked) {
+				return false
+			}
+			continue
+		case *ToolResultPart:
+			if !checkedMedia(x.Content, profile, checked) {
+				return false
+			}
+			continue
+		default:
 			continue
 		}
-		if check.Status != CapabilitySupported {
+		if !validBindingText(mime) || !consumeCheck(checked, "input_mime:"+mime) ||
+			(profile != nil && !slices.Contains(profile.InputMIME, mime)) {
 			return false
 		}
-		checks++
 	}
-	return checks == 1
-}
-
-func toolResultText(raw json.RawMessage) string {
-	if len(raw) == 0 {
-		return ""
-	}
-	var s string
-	if err := json.Unmarshal(raw, &s); err == nil {
-		return s
-	}
-	return string(raw)
+	return true
 }

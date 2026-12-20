@@ -7,7 +7,11 @@ import (
 	"iter"
 
 	"github.com/skosovsky/prompty"
+	"github.com/skosovsky/prompty/internal/errclass"
+	"github.com/skosovsky/prompty/internal/structuredcheck"
 )
+
+const captureErrorCanceled = "canceled"
 
 // clientImpl implements prompty.Invoker via ProviderAdapter.
 type clientImpl[Req any, Resp any] struct {
@@ -19,7 +23,16 @@ func (c *clientImpl[Req, Resp]) Execute(
 	ctx context.Context,
 	exec *prompty.PromptExecution,
 ) (*prompty.Response, error) {
-	return c.execute(ctx, exec, nil)
+	result, err := c.execute(ctx, exec, nil)
+	// Only an invoker that owns the model turn can return direct correction
+	// evidence. Translation and transport failures have no parsed response.
+	if result == nil {
+		switch err.(type) { //nolint:errorlint // Wrapped failures already stop a structured attempt.
+		case *prompty.ValidationError, *prompty.ToolCallError:
+			return nil, errors.Join(err)
+		}
+	}
+	return result, err
 }
 
 func (c *clientImpl[Req, Resp]) execute(
@@ -33,27 +46,18 @@ func (c *clientImpl[Req, Resp]) execute(
 		*active = prepared
 	}
 	if contextErr := ctx.Err(); contextErr != nil {
-		terminalErr := captureSyncTerminal(ctx, prepared, nil, "canceled", active != nil)
+		terminalErr := captureSyncTerminal(ctx, prepared, nil, captureErrorCanceled, active != nil)
 		return nil, errors.Join(contextErr, terminalErr)
 	}
 	if captureErr := captureBeforeDispatch(ctx, prepared); captureErr != nil {
-		terminalErr := captureSyncTerminal(ctx, prepared, nil, captureErrorRecording, active != nil)
-		return nil, errors.Join(captureErr, terminalErr)
+		return nil, finishSyncFailure(ctx, prepared, nil, active != nil, errors.Join(captureErr), captureErrorRecording)
 	}
-	if contextErr := ctx.Err(); contextErr != nil {
-		terminalErr := captureSyncTerminal(ctx, prepared, nil, "canceled", active != nil)
-		return nil, errors.Join(contextErr, terminalErr)
+	if kind, dispatchErr := c.beginDispatch(ctx, prepared); dispatchErr != nil {
+		return nil, finishSyncFailure(ctx, prepared, nil, active != nil, errors.Join(dispatchErr), kind)
 	}
-	dispatchErr := validatePreparedDispatch(c.adapter, prepared)
-	if dispatchErr != nil {
-		terminalErr := captureSyncTerminal(ctx, prepared, nil, captureErrorValidation, active != nil)
-		return nil, errors.Join(dispatchErr, terminalErr)
-	}
-	prepared.dispatched = true
 	resp, err := c.adapter.Execute(ctx, prepared.request)
 	if err != nil {
-		captureErr := captureSyncTerminal(ctx, prepared, nil, captureStreamErrorKind(err), active != nil)
-		return nil, errors.Join(err, captureErr)
+		return nil, finishSyncFailure(ctx, prepared, nil, active != nil, err, captureErrorOperation)
 	}
 	captureErr := captureProviderResponse(ctx, prepared.capture, c.adapter, resp, prepared.diagnostics.Schemas)
 	var result *prompty.Response
@@ -62,21 +66,20 @@ func (c *clientImpl[Req, Resp]) execute(
 	} else {
 		result, err = c.adapter.ParseResponse(resp)
 	}
-	if err != nil {
-		return finishParseFailure(ctx, prepared, result, active != nil, errors.Join(err, captureErr))
+	if result == nil && err == nil {
+		err = ErrInvalidResponse
 	}
-	if result == nil {
-		terminalErr := captureSyncTerminal(ctx, prepared, nil, captureErrorParse, active != nil)
-		return nil, errors.Join(ErrInvalidResponse, captureErr, terminalErr)
+	if err != nil {
+		return finishParseFailure(ctx, prepared, result, active != nil, err, captureErr)
 	}
 	result.Diagnostics = prepared.Diagnostics()
 	metadataErr := prompty.ValidateResponseMetadata(result)
-	validationErr := metadataErr
+	outputChecked, validationErr := false, metadataErr
 	if metadataErr == nil {
-		validationErr = prepared.schemas.validate(result)
+		outputChecked, validationErr = prepared.schemas.checkResponse(ctx, result)
 	}
 	if active != nil {
-		return result, errors.Join(validationErr, captureErr)
+		return result, errclass.BufferedFailure(validationErr, captureErr)
 	}
 	partsErr := captureCanonical(
 		ctx,
@@ -86,17 +89,22 @@ func (c *clientImpl[Req, Resp]) execute(
 		"",
 		prepared.diagnostics.Schemas,
 	)
-	errorKind := ""
-	if validationErr != nil {
-		errorKind = captureErrorValidation
-		if errors.Is(validationErr, prompty.ErrSchemaJSONDecode) {
-			errorKind = captureErrorParse
-		}
-		if metadataErr != nil {
-			errorKind = "metadata"
-		}
-	} else if captureErr != nil || partsErr != nil {
-		errorKind = captureErrorRecording
+	kind := structuredcheck.Classify(
+		validationErr,
+		prompty.ErrSchemaJSONDecode,
+		prompty.ErrProviderState, prompty.ErrStateDestination, prompty.ErrStateExpired, prompty.ErrStateUnavailable,
+		prompty.ErrCapture,
+		prompty.ErrCaptureUnsupported,
+		prompty.ErrCaptureReport,
+		prompty.ErrStreamProtocol,
+	)
+	var errorKind string
+	var failed bool
+	if prepared.capture.Enabled() {
+		errorKind, failed = syncCaptureKind(kind, metadataErr, validationErr, captureErr, partsErr)
+	}
+	if failed {
+		kind = structuredcheck.Unknown
 	}
 	terminalErr := captureCanonical(
 		ctx,
@@ -107,22 +115,138 @@ func (c *clientImpl[Req, Resp]) execute(
 		prepared.diagnostics.Schemas,
 	)
 	result.Diagnostics = prepared.Diagnostics()
-	return result, errors.Join(validationErr, captureErr, partsErr, terminalErr)
+	cause := syncResultError(ctx, result, outputChecked, kind, validationErr, captureErr, partsErr, terminalErr)
+	if failed && validationErr == nil {
+		cause = errclass.PreserveFailure(cause)
+	}
+	return result, cause
 }
 
-// finishParseFailure keeps the parser's known result and refreshes capture diagnostics
-// after closeout. Buffered closeout belongs to the original stream handle instead.
+// State validation can call back into the host. Check cancellation on both
+// sides before attributing the attempt to the provider.
+func (c *clientImpl[Req, Resp]) beginDispatch(ctx context.Context, prepared *PreparedRequest[Req]) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return captureErrorCanceled, errclass.JoinIndependent(err, context.Cause(ctx))
+	}
+	validationErr := validatePreparedDispatch(c.adapter, prepared)
+	if err := ctx.Err(); err != nil {
+		return captureErrorCanceled, errclass.JoinIndependent(err, context.Cause(ctx), validationErr)
+	}
+	if validationErr != nil {
+		return captureErrorValidation, validationErr
+	}
+	prepared.dispatched = true
+	return "", nil
+}
+
+func syncCaptureKind(kind structuredcheck.Kind, metadataErr, validationErr, captureErr, partsErr error) (string, bool) {
+	if kind == structuredcheck.Canceled {
+		return captureErrorCanceled, false
+	}
+	if validationErr != nil && kind == structuredcheck.Unknown {
+		return captureErrorOperation, true
+	}
+	if captureErr != nil || partsErr != nil {
+		return captureStreamErrorKind(errors.Join(captureErr, partsErr))
+	}
+	if metadataErr != nil {
+		return "metadata", false
+	}
+	if validationErr == nil {
+		return "", false
+	}
+	category, failed := captureFailureKind(validationErr, errclass.NotCanceled)
+	if failed {
+		return category, true
+	}
+	if category == "schema_validation" || (category == captureErrorOperation && kind == structuredcheck.Invalid) {
+		return captureErrorValidation, false
+	}
+	return category, false
+}
+
+func syncResultError(
+	ctx context.Context,
+	result *prompty.Response,
+	outputChecked bool,
+	kind structuredcheck.Kind,
+	validationErr, captureErr, partsErr, terminalErr error,
+) error {
+	if parts := errclass.IndependentCauses(validationErr); parts != nil {
+		validationErr = errclass.JoinIndependent(parts...)
+	}
+	err := errclass.JoinIndependent(validationErr, captureErr, partsErr, terminalErr)
+	if validationErr != nil && kind == structuredcheck.Unknown {
+		return errclass.PreserveFailure(err)
+	}
+	// A valid pause or tool call passes ordinary schema checks. If capture
+	// failed, the structured helper cannot classify the response on its success path.
+	if err != nil && validationErr == nil && result.Outcome != prompty.OutcomeCompleted && structuredcheck.Active(ctx) {
+		return errors.Join(&prompty.OutcomeError{Outcome: result.Outcome, FinishReason: result.FinishReason}, err)
+	}
+	if outputChecked && validationErr != nil && captureErr == nil && partsErr == nil && terminalErr == nil {
+		err = structuredcheck.Output(ctx, result, err, kind, prompty.CloneResponse)
+	}
+	return err
+}
+
+// Retain the parser's partial response and refresh its capture diagnostics
+// after recording the terminal failure.
 func finishParseFailure[Req any](
-	ctx context.Context, prepared *PreparedRequest[Req], result *prompty.Response, streaming bool, parseErr error,
+	ctx context.Context,
+	prepared *PreparedRequest[Req],
+	result *prompty.Response,
+	buffered bool,
+	parseErr, captureErr error,
 ) (*prompty.Response, error) {
 	if result != nil {
 		result.Diagnostics = prepared.Diagnostics()
 	}
-	terminalErr := captureSyncTerminal(ctx, prepared, result, captureErrorParse, streaming)
+	if buffered {
+		return result, errclass.BufferedFailure(parseErr, captureErr)
+	}
+	failure := finishSyncFailure(
+		ctx,
+		prepared,
+		result,
+		false,
+		errclass.Collect(parseErr, captureErr),
+		captureErrorParse,
+	)
 	if result != nil {
 		result.Diagnostics = prepared.Diagnostics()
 	}
-	return result, errors.Join(parseErr, terminalErr)
+	return result, failure
+}
+
+// Buffered streams close through their original handle. For a synchronous
+// failure, keep the stage as fallback only when the cause is unclassified.
+func finishSyncFailure[Req any](
+	ctx context.Context,
+	prepared *PreparedRequest[Req],
+	result *prompty.Response,
+	streaming bool,
+	cause error,
+	fallback string,
+) error {
+	if streaming || !prepared.capture.Enabled() {
+		return cause
+	}
+	kind, failed := captureStreamErrorKind(cause)
+	if !failed && kind == captureErrorOperation {
+		kind = fallback
+	}
+	terminalErr := captureSyncTerminal(ctx, prepared, result, kind, false)
+	// Classify the original tree above, then guard each phase separately
+	// for callers inspecting the failure of a different phase.
+	if parts := errclass.IndependentCauses(cause); parts != nil {
+		cause = errclass.JoinIndependent(parts...)
+	}
+	failure := errclass.JoinIndependent(cause, terminalErr)
+	if failed {
+		return errclass.PreserveFailure(failure)
+	}
+	return failure
 }
 
 // ExecuteStream constructs a lazy, single-use stream with an explicit mode.
@@ -140,8 +264,9 @@ func (c *clientImpl[Req, Resp]) ExecuteStream(
 			return c.nativeEvents(streamCtx, exec, &schemas, &activePrepared)
 		}
 		return c.bufferedEvents(streamCtx, exec, &activePrepared)
-	}, prompty.WithStreamFinalizer(func(_ context.Context, response *prompty.Response) error {
-		return schemas.validate(response)
+	}, prompty.WithStreamFinalizer(func(ctx context.Context, response *prompty.Response) error {
+		_, err := schemas.checkResponse(ctx, response)
+		return err
 	}), prompty.WithStreamFrameObserver(func(observerCtx context.Context, chunk *prompty.ResponseChunk) error {
 		if activePrepared == nil || chunk.Kind == prompty.StreamStart {
 			return nil
@@ -153,7 +278,11 @@ func (c *clientImpl[Req, Resp]) ExecuteStream(
 		if activePrepared == nil || !activePrepared.capture.Enabled() {
 			return nil, nil
 		}
-		kind := captureStreamErrorKind(streamErr)
+		source := errclass.CaptureSource(observerCtx, streamErr)
+		kind, failed := captureFailureKind(source, errclass.CaptureDecision(observerCtx))
+		if failed {
+			errclass.FailCaptureInspection(observerCtx)
+		}
 		captureErr := captureCanonicalAt(
 			observerCtx,
 			activePrepared.capture,
@@ -221,15 +350,10 @@ func (c *clientImpl[Req, Resp]) nativeEvents(
 		) {
 			return
 		}
-		if contextErr := ctx.Err(); contextErr != nil {
-			yield(nil, contextErr)
-			return
-		}
-		if dispatchErr := validatePreparedDispatch(c.adapter, prepared); dispatchErr != nil {
+		if _, dispatchErr := c.beginDispatch(ctx, prepared); dispatchErr != nil {
 			yield(nil, dispatchErr)
 			return
 		}
-		prepared.dispatched = true
 		forwardNative(ctx, prepared, streamer, yield)
 	}
 }
@@ -268,11 +392,14 @@ func (c *clientImpl[Req, Resp]) bufferedEvents(
 			yield(nil, ErrInvalidResponse)
 			return
 		}
+		if err == nil && ctx.Err() != nil {
+			err = errclass.BufferedFailure(ctx.Err(), nil)
+		}
 		kind := prompty.StreamFinish
 		if err != nil && resp.Outcome == "" {
 			kind = prompty.StreamDelta
 		}
-		if !yield(&prompty.ResponseChunk{StateUpdates: nil, Finalizations: nil, Result: nil,
+		frame := &prompty.ResponseChunk{StateUpdates: nil, Finalizations: nil, Result: nil,
 			Identity: prompty.StreamIdentity{MessageID: "", PartIDs: bufferedPartIDs(len(resp.Content))},
 			Model:    resp.Model, Content: resp.Content, Usage: resp.Usage, Kind: kind,
 			ProviderState: resp.ProviderState, Annotations: resp.Annotations,
@@ -280,12 +407,10 @@ func (c *clientImpl[Req, Resp]) bufferedEvents(
 			ContinuationUnavailable: resp.ContinuationUnavailable,
 			Outcome:                 resp.Outcome, FinishReason: resp.FinishReason,
 			Diagnostics: resp.Diagnostics,
-		}, nil) {
-			return
 		}
-		if err != nil {
-			yield(nil, err)
-		}
+		// A failed frame observer can prevent a second yield. Deliver both
+		// pieces of evidence to the stream in one call.
+		yield(frame, err)
 	}
 }
 

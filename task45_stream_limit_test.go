@@ -12,7 +12,7 @@ import (
 func TestStructuredStreamInvocationLimits(t *testing.T) {
 	t.Parallel()
 	document := `{"answer":"same document"}`
-	for _, limit := range []int{16, len(document), 128} {
+	for _, limit := range []int{16, len(document) - 1, len(document), len(document) + 1, 128} {
 		t.Run(strconv.Itoa(limit), func(t *testing.T) {
 			t.Parallel()
 			// Arrange: parallel invocations parse identical content with different policies.

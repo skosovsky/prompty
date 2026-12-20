@@ -1,0 +1,102 @@
+[
+  {
+    "identity": {
+      "provider": "openai",
+      "endpoint": "https://fixture.invalid/v1",
+      "model": "target"
+    },
+    "provenance": "offline fixture",
+    "capabilities": {
+      "tools": "unsupported"
+    },
+    "model_options_schema": {
+      "type": "object",
+      "properties": {
+        "max_tokens": {
+          "type": "integer",
+          "maximum": 512
+        }
+      }
+    }
+  },
+  {
+    "identity": {
+      "provider": "openai.responses",
+      "endpoint": "https://fixture.invalid/v1",
+      "model": "target"
+    },
+    "provenance": "offline fixture",
+    "capabilities": {
+      "tools": "supported"
+    },
+    "model_options_schema": {
+      "type": "object",
+      "properties": {
+        "max_tokens": {
+          "type": "integer",
+          "maximum": 2048
+        }
+      }
+    }
+  },
+  {
+    "identity": {
+      "provider": "openai",
+      "endpoint": "https://fixture.invalid/v1",
+      "model": "target-old"
+    },
+    "provenance": "offline fixture",
+    "capabilities": {
+      "tools": "supported"
+    },
+    "model_options_schema": {
+      "type": "object",
+      "properties": {
+        "max_tokens": {
+          "type": "integer",
+          "maximum": 2048
+        }
+      }
+    }
+  },
+  {
+    "identity": {
+      "provider": "gemini",
+      "endpoint": "https://fixture.invalid/v1",
+      "model": "target-old"
+    },
+    "provenance": "offline fixture",
+    "capabilities": {
+      "provider_state": "supported"
+    },
+    "model_options_schema": {
+      "type": "object",
+      "properties": {
+        "max_tokens": {
+          "type": "integer",
+          "maximum": 2048
+        }
+      }
+    }
+  },
+  {
+    "identity": {
+      "provider": "gemini",
+      "endpoint": "https://fixture.invalid/v1",
+      "model": "target"
+    },
+    "provenance": "offline fixture",
+    "capabilities": {
+      "provider_state": "supported"
+    },
+    "model_options_schema": {
+      "type": "object",
+      "properties": {
+        "max_tokens": {
+          "type": "integer",
+          "maximum": 512
+        }
+      }
+    }
+  }
+]

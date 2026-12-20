@@ -9,8 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
+	"github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
 	"github.com/stretchr/testify/require"
 
 	"github.com/skosovsky/prompty"
@@ -22,7 +22,7 @@ func TestCheckedSDKLoweringStillRejectsNullAgainstOriginalSchema(t *testing.T) {
 	// Arrange: only a permitted required-nullable lowering can dispatch.
 	var calls atomic.Int32
 	requests := make(chan []byte, 1)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
@@ -35,7 +35,11 @@ func TestCheckedSDKLoweringStillRejectsNullAgainstOriginalSchema(t *testing.T) {
 			`"message":{"role":"assistant","content":"{\"x\":null}"},"finish_reason":"stop"}]}`)
 	}))
 	defer server.Close()
-	sdk := openai.NewClient(option.WithBaseURL(server.URL), option.WithAPIKey("fixture"))
+	sdk := openai.NewClient(
+		option.WithHTTPClient(server.Client()),
+		option.WithBaseURL(server.URL),
+		option.WithAPIKey("fixture"),
+	)
 	profile := prompty.CapabilityProfile{
 		Identity:   prompty.ProfileIdentity{Provider: "openai", Endpoint: server.URL, Model: "fixture"},
 		Provenance: "local schema SDK fixture, not live model verification",
@@ -117,7 +121,7 @@ func TestStrictSDKSchemaSerializationKeepsNumericConstraints(t *testing.T) {
 		`{"type":"object","properties":{"x":{"type":"integer","const":9007199254740993}},"required":["x"],"additionalProperties":false}`,
 	)}
 	// Act.
-	request, err := New().Translate(exec)
+	request, err := New(WithModel("fixture")).Translate(exec)
 	require.NoError(t, err)
 	wire, err := json.Marshal(request)
 	// Assert.
@@ -130,7 +134,7 @@ func TestNativeSDKFinalizationValidatesOriginalAfterTrailingUsage(t *testing.T) 
 	t.Parallel()
 	// Arrange: complete provider JSON is permitted by lowering but not the original.
 	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		calls.Add(1)
 		w.Header().Set("Content-Type", "text/event-stream")
 		for _, event := range []string{
@@ -142,7 +146,11 @@ func TestNativeSDKFinalizationValidatesOriginalAfterTrailingUsage(t *testing.T) 
 		}
 	}))
 	defer server.Close()
-	sdk := openai.NewClient(option.WithBaseURL(server.URL), option.WithAPIKey("fixture"))
+	sdk := openai.NewClient(
+		option.WithHTTPClient(server.Client()),
+		option.WithBaseURL(server.URL),
+		option.WithAPIKey("fixture"),
+	)
 	profile := prompty.CapabilityProfile{
 		Identity:   prompty.ProfileIdentity{Provider: "openai", Endpoint: server.URL, Model: "fixture"},
 		Provenance: "local schema/native SSE SDK fixture",

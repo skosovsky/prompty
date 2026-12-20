@@ -1,5 +1,7 @@
 # Current contracts
 
+Before upgrading from v0.17.3, read the [v0.18.0 migration notice](releases/v0.18.0/NOTICE.md) for breaking changes, data recovery and rollback limits.
+
 Use the root contracts below as the current public specification and the clear-break migration guide for consumer changes.
 
 | Contract | Boundary |
@@ -27,7 +29,7 @@ Task45 [acceptance](task45-acceptance.md) and [decision register](task45-design-
 | NewStructuredExecutor closure | One serial attempt chain. Private scratchpad grows across explicit caller invocations; host bounds history and owns retry/backoff. |
 | Stream | Lazy single consumer. Concurrent Close requests cancellation; it does not join. Final status follows iterator unwind. |
 | Observer/capture callbacks | Synchronous serialized backpressure, no re-entry or mutation of retained error values. Honor context; callback latency affects the caller. |
-| TypedToolRegistry | Constructor-only configuration, finish registration before concurrent calls. Registration and invocation are not concurrent operations. |
+| localtools.TypedToolRegistry | Constructor-only configuration, finish registration before concurrent calls. Registration and invocation are not concurrent operations. |
 | File/embed/remote registries | Operations own captures; host controls source/credential trust and lifetime. File/embed cold captures can serialize. |
 | CachedRegistry | Concurrent Plan/capture and eviction select generations. Close forwards base closure and does not drain or disable the wrapper; host stops admissions/active work first. |
 | SDK configuration / transports | Adapter snapshots stated config fields; transport/client references remain host-owned. Rebind profiles after transport reconfiguration. |

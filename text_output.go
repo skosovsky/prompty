@@ -61,9 +61,11 @@ func StrictTextFromParts(parts []ContentPart) (string, error) {
 		case TextPart:
 			b.WriteString(x.Text)
 		case *TextPart:
-			if x != nil {
-				b.WriteString(x.Text)
+			if x == nil {
+				nonText = append(nonText, "nil text")
+				continue
 			}
+			b.WriteString(x.Text)
 		default:
 			nonText = append(nonText, contentPartKind(p))
 		}
@@ -77,7 +79,8 @@ func StrictTextFromParts(parts []ContentPart) (string, error) {
 	return b.String(), nil
 }
 
-// StrictText returns concatenated text or fail-closed error when response contains non-text parts.
+// StrictText checks content shape only. It can expose partial or refused text.
+// For delivery, use ExecuteAsText or explicitly check metadata and outcome.
 func (r *Response) StrictText() (string, error) {
 	if r == nil {
 		return "", errors.New("prompty: nil response")
@@ -130,7 +133,7 @@ func (p *RenderPlan) RenderText(ctx context.Context) (string, error) {
 }
 
 // ExecuteAsText renders the plan, invokes the model, and returns plain text (fail-closed).
-func (p *RenderPlan) ExecuteAsText(ctx context.Context, invoker Invoker) (string, error) {
+func (p *RenderPlan) ExecuteAsText(ctx context.Context, invoker SyncInvoker) (string, error) {
 	if invoker == nil {
 		return "", errors.New("execute as text: invoker is nil")
 	}
@@ -141,8 +144,8 @@ func (p *RenderPlan) ExecuteAsText(ctx context.Context, invoker Invoker) (string
 	return ExecuteAsText(ctx, invoker, exec)
 }
 
-// ExecuteAsText runs a prepared execution through the invoker and returns strict plain text.
-func ExecuteAsText(ctx context.Context, invoker Invoker, exec *PromptExecution) (string, error) {
+// ExecuteAsText runs a prepared execution through the invoker and returns plain text only for OutcomeCompleted.
+func ExecuteAsText(ctx context.Context, invoker SyncInvoker, exec *PromptExecution) (string, error) {
 	if invoker == nil {
 		return "", errors.New("execute as text: invoker is nil")
 	}
@@ -160,10 +163,19 @@ func ExecuteAsText(ctx context.Context, invoker Invoker, exec *PromptExecution) 
 	if err != nil {
 		return "", err
 	}
-	if resp == nil {
-		return "", errors.New("execute as text: nil response")
+	return resp.CompletedText()
+}
+
+// CompletedText validates a received response before delivering plain text.
+// Check the call error first. For a stream, also require successful exhaustion.
+func (r *Response) CompletedText() (string, error) {
+	if metadataErr := ValidateResponseMetadata(r); metadataErr != nil {
+		return "", metadataErr
 	}
-	return resp.StrictText()
+	if r.Outcome != OutcomeCompleted {
+		return "", &OutcomeError{Outcome: r.Outcome, FinishReason: r.FinishReason}
+	}
+	return r.StrictText()
 }
 
 // JoinAdapterTextParts concatenates TextPart values for provider translation.

@@ -144,15 +144,17 @@ func CloneBatchHandle(handle BatchHandle) BatchHandle {
 }
 
 func ValidateBatchHandle(handle BatchHandle) error {
-	if handle.Format != BatchWireFormat || strings.TrimSpace(handle.Provider) == "" ||
-		strings.TrimSpace(handle.Endpoint) == "" || strings.TrimSpace(handle.AccountBinding) == "" ||
-		strings.TrimSpace(handle.ProviderID) == "" || len(handle.Items) == 0 {
+	if handle.Format != BatchWireFormat || !validBindingText(handle.Provider) ||
+		!validBindingText(handle.Endpoint) || !validBindingText(handle.AccountBinding) ||
+		!validBindingText(handle.ProviderID) ||
+		len(handle.Items) == 0 {
 		return ErrBatch
 	}
 	if err := ValidateEndpointIdentity(handle.Endpoint); err != nil {
 		return err
 	}
-	if handle.ProviderStatus != "" && strings.TrimSpace(handle.ProviderStatus) == "" {
+	if handle.ProviderStatus != "" &&
+		!validBindingText(handle.ProviderStatus) {
 		return ErrBatch
 	}
 	switch handle.Status {
@@ -163,18 +165,20 @@ func ValidateBatchHandle(handle BatchHandle) error {
 	seen := make(map[string]bool)
 	resourceKinds := make(map[string]bool)
 	for _, resource := range handle.Resources {
-		if strings.TrimSpace(resource.Kind) == "" || resourceKinds[resource.Kind] ||
-			strings.TrimSpace(resource.ProviderID) == "" {
+		if !validBindingText(resource.Kind) ||
+			resourceKinds[resource.Kind] ||
+			!validBindingText(resource.ProviderID) {
 			return ErrBatch
 		}
 		resourceKinds[resource.Kind] = true
 	}
 	for _, item := range handle.Items {
-		if strings.TrimSpace(item.ID) == "" || seen[item.ID] || strings.TrimSpace(item.OriginalID) == "" ||
-			strings.TrimSpace(item.AttemptID) == "" || item.ParentAttemptID == item.AttemptID ||
-			(item.ParentAttemptID != "" && strings.TrimSpace(item.ParentAttemptID) == "") ||
-			item.Identity.Provider != handle.Provider || item.Identity.Endpoint != handle.Endpoint ||
-			strings.TrimSpace(item.Identity.Model) == "" {
+		if !validBindingText(item.ID) || seen[item.ID] || !validBindingText(item.OriginalID) ||
+			!validBindingText(item.AttemptID) || item.ParentAttemptID == item.AttemptID ||
+			(item.ParentAttemptID != "" && !validBindingText(item.ParentAttemptID)) ||
+			item.Identity.Provider != handle.Provider ||
+			item.Identity.Endpoint != handle.Endpoint ||
+			!validSelectedModel(item.Identity) {
 			return ErrBatch
 		}
 		digest, err := hex.DecodeString(item.ExecutionDigest)

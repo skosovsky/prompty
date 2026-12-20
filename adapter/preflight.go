@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/skosovsky/prompty"
 )
@@ -54,31 +56,104 @@ func Preflight(
 		return report, err
 	}
 	reasoning := checkModelOptions(&report, desc, profile, exec)
-	required := requiredCapabilities(exec, mode)
-	for _, tool := range exec.HostedTools {
-		capability, implemented := desc.HostedToolCapabilities[tool.Kind]
-		if !implemented || capability == "" {
-			report.Checks = append(report.Checks, prompty.RequirementCheck{Requirement: "hosted_tool:" + tool.Kind,
-				Status: prompty.CapabilityUnsupported, Reason: "adapter mapping unavailable"})
-		} else if !slices.Contains(required, capability) {
-			required = append(required, capability)
-		}
+	required := mappedRequirements(desc, exec, mode, &report)
+	if reasoning && !slices.Contains(required, prompty.CapabilityReasoning) {
+		required = append(required, prompty.CapabilityReasoning)
 	}
-	required = addHistoryRequirements(desc, exec, &report, required)
 	for _, capability := range required {
 		report.Checks = append(report.Checks, capabilityCheck(profile, capability, mode, hasNative))
 	}
-	if reasoning {
-		// The options schema checks individual reasoning intent; the same
-		// profile's combination rules can forbid tools/output/stream with it.
-		required = append(required, prompty.CapabilityReasoning)
-	}
 	checkCombinations(&report, profile, required)
 	checkInputMIME(&report, profile, exec)
+	if mime := desc.StructuredOutputMIME; mime != "" && exec.ResponseFormat != nil {
+		if len(exec.Requirements.OutputMIME) > 0 && !slices.Contains(exec.Requirements.OutputMIME, mime) {
+			report.Checks = append(
+				report.Checks,
+				prompty.RequirementCheck{
+					Kind: prompty.CheckMIME, Requirement: "output_mime:" + mime,
+					Status: prompty.CapabilityUnsupported,
+					Reason: "structured output conflicts with requested MIME",
+				},
+			)
+		}
+		if !slices.Contains(exec.Requirements.OutputMIME, mime) {
+			report.Checks = append(
+				report.Checks,
+				mimeCheck("output_mime", mime, profile.OutputMIME, profile.Provenance),
+			)
+		}
+	}
 	for _, mime := range exec.Requirements.OutputMIME {
 		report.Checks = append(report.Checks, mimeCheck("output_mime", mime, profile.OutputMIME, profile.Provenance))
 	}
 	return report, requirementError(report)
+}
+
+// PreflightTranslation checks a raw translator with native support. An
+// explicit native request must not be reinterpreted as buffered. Prepare
+// independently checks the actual mode and implementation before translation.
+func PreflightTranslation(desc RuntimeDescriptor, exec *prompty.PromptExecution) (prompty.ExecutionDiagnostics, error) {
+	var mode prompty.StreamMode
+	if exec != nil && (slices.Contains(exec.Requirements.Capabilities, prompty.CapabilityNativeStream) ||
+		desc.NativeOnlyCapability != "" && slices.Contains(exec.Requirements.Capabilities, desc.NativeOnlyCapability)) {
+		mode = prompty.StreamNative
+	}
+	return Preflight(desc, exec, mode, true)
+}
+
+func mappedRequirements(
+	desc RuntimeDescriptor,
+	exec *prompty.PromptExecution,
+	mode prompty.StreamMode,
+	report *prompty.ExecutionDiagnostics,
+) []string {
+	required := requiredCapabilities(exec, mode)
+	if key := desc.NativeOnlyCapability; key != "" && slices.Contains(required, key) &&
+		!slices.Contains(required, prompty.CapabilityNativeStream) {
+		required = append(required, prompty.CapabilityNativeStream)
+	}
+	for _, tool := range exec.HostedTools {
+		capability, implemented := desc.HostedToolCapabilities[tool.Kind]
+		if !implemented || capability == "" {
+			report.Checks = append(
+				report.Checks,
+				prompty.RequirementCheck{Kind: prompty.CheckCapability, Requirement: "hosted_tool:" + tool.Kind,
+					Status: prompty.CapabilityUnsupported, Reason: "adapter mapping unavailable"},
+			)
+		} else if !slices.Contains(required, capability) {
+			required = append(required, capability)
+		}
+	}
+	required = addHistoryRequirements(desc, exec, report, required)
+	if key := desc.ToolResultMediaCapability; key != "" && HasFunctionResultMedia(exec.Messages) &&
+		!slices.Contains(required, key) {
+		required = append(required, key)
+	}
+	return required
+}
+
+// HasFunctionResultMedia reports media nested in a canonical tool result.
+func HasFunctionResultMedia(messages []prompty.ChatMessage) bool {
+	for _, message := range messages {
+		for _, part := range message.Content {
+			var content []prompty.ContentPart
+			switch value := part.(type) {
+			case prompty.ToolResultPart:
+				content = value.Content
+			case *prompty.ToolResultPart:
+				if value != nil {
+					content = value.Content
+				}
+			}
+			for _, child := range content {
+				switch child.(type) {
+				case prompty.MediaPart, *prompty.MediaPart:
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func addHistoryRequirements(
@@ -93,8 +168,12 @@ func addHistoryRequirements(
 				!implemented {
 				report.Checks = append(
 					report.Checks,
-					prompty.RequirementCheck{Requirement: "message_annotation:" + annotation.Kind,
-						Status: prompty.CapabilityUnsupported, Reason: "adapter mapping unavailable"},
+					prompty.RequirementCheck{
+						Kind:        prompty.CheckCapability,
+						Requirement: "message_annotation:" + annotation.Kind,
+						Status:      prompty.CapabilityUnsupported,
+						Reason:      "adapter mapping unavailable",
+					},
 				)
 			}
 			for _, capability := range desc.MessageAnnotationCapabilities[annotation.Kind] {
@@ -107,6 +186,44 @@ func addHistoryRequirements(
 	return required
 }
 
+// ErrInvalidModel indicates that no valid model was selected before dispatch.
+var ErrInvalidModel = errors.New("adapter: an explicit model ID without whitespace is required")
+
+// ResolveModel selects an explicit request ID before a caller-configured fallback.
+// Invalid overrides are never silently replaced or normalized.
+func ResolveModel(fallback string, options *prompty.ModelOptions) (string, error) {
+	id := fallback
+	if options != nil && options.Model != "" {
+		id = options.Model
+	}
+	if id == "" || !utf8.ValidString(id) ||
+		strings.IndexFunc(id, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
+		return "", ErrInvalidModel
+	}
+	return id, nil
+}
+
+// ResolvePathModel selects a model that the SDK embeds in a URL path.
+// Never decode or clean it, since profiles bind to the original spelling.
+func ResolvePathModel(fallback string, options *prompty.ModelOptions, collections []string) (string, error) {
+	id, err := ResolveModel(fallback, options)
+	if err != nil || strings.ContainsAny(id, "{}%?#&:\\") || strings.Contains(id, "..") {
+		return "", ErrInvalidModel
+	}
+	collection, name, qualified := strings.Cut(id, "/")
+	if qualified && len(collections) > 0 && (!slices.Contains(collections, collection) || strings.Contains(name, "/")) {
+		return "", ErrInvalidModel
+	}
+	for segment := range strings.SplitSeq(id, "/") {
+		// Generation validates the base segment before any path parameters.
+		base, _, _ := strings.Cut(segment, ";")
+		if segment == "" || base == "." {
+			return "", ErrInvalidModel
+		}
+	}
+	return id, nil
+}
+
 func resolveProfile(
 	desc RuntimeDescriptor,
 	exec *prompty.PromptExecution,
@@ -115,17 +232,27 @@ func resolveProfile(
 	if err := ValidateExecution(exec); err != nil {
 		return report, prompty.CapabilityProfile{}, err
 	}
+	if strings.TrimSpace(desc.Name) == "" || strings.TrimSpace(desc.Endpoint) == "" {
+		return report, prompty.CapabilityProfile{}, ErrNoRuntimeDescriptor
+	}
 	if err := prompty.ValidateEndpointIdentity(desc.Endpoint); err != nil {
 		return report, prompty.CapabilityProfile{}, errors.Join(ErrInvalidProfile, err)
+	}
+	resolve := ResolveModel
+	if desc.ModelInPath {
+		resolve = func(fallback string, options *prompty.ModelOptions) (string, error) {
+			return ResolvePathModel(fallback, options, desc.ModelCollections)
+		}
+	}
+	model, err := resolve(desc.DefaultModel, exec.ModelOptions)
+	if err != nil {
+		return report, prompty.CapabilityProfile{}, err
 	}
 	report.Profile = prompty.ProfileIdentity{
 		Provider:    desc.Name,
 		Endpoint:    desc.Endpoint,
-		Model:       desc.DefaultModel,
+		Model:       model,
 		ModelFamily: "",
-	}
-	if exec.ModelOptions != nil && exec.ModelOptions.Model != "" {
-		report.Profile.Model = exec.ModelOptions.Model
 	}
 	profile, err := selectProfile(desc, exec.Requirements.Override, &report)
 	if err != nil {
@@ -190,7 +317,7 @@ func selectProfile(
 
 func invalidProfileError(report *prompty.ExecutionDiagnostics, cause error, requirement, reason string) error {
 	report.Checks = []prompty.RequirementCheck{{
-		Requirement: requirement, Status: prompty.CapabilityUnsupported, Reason: reason,
+		Kind: prompty.CheckCapability, Requirement: requirement, Status: prompty.CapabilityUnsupported, Reason: reason,
 	}}
 	return &CapabilityError{Diagnostics: prompty.CloneExecutionDiagnostics(*report), Cause: cause}
 }
@@ -200,7 +327,7 @@ func requiredCapabilities(exec *prompty.PromptExecution, mode prompty.StreamMode
 	if exec.CacheResource != nil {
 		required = append(required, prompty.CapabilityCacheReuse)
 	}
-	if len(exec.Tools) != 0 {
+	if len(exec.Tools) != 0 || hasToolHistory(exec.Messages) {
 		required = append(required, prompty.CapabilityTools)
 	}
 	if exec.ForcedTool != "" {
@@ -250,7 +377,7 @@ func capabilityCheck(
 		}
 	}
 	return prompty.RequirementCheck{
-		Requirement: capability, Status: status, Reason: reason,
+		Kind: prompty.CheckCapability, Requirement: capability, Status: status, Reason: reason,
 	}
 }
 
@@ -260,8 +387,10 @@ func checkCombinations(report *prompty.ExecutionDiagnostics, profile prompty.Cap
 			sorted := slices.Clone(combination)
 			slices.Sort(sorted)
 			report.Checks = append(report.Checks, prompty.RequirementCheck{
-				Requirement: strings.Join(sorted, "+"), Status: prompty.CapabilityUnsupported,
-				Reason: "profile forbids capability combination",
+				Kind:        prompty.CheckCapability,
+				Requirement: strings.Join(sorted, "+"),
+				Status:      prompty.CapabilityUnsupported,
+				Reason:      "profile forbids capability combination",
 			})
 		}
 	}
@@ -337,7 +466,24 @@ func mimeCheck(direction, mime string, allowed []string, provenance string) prom
 	} else if slices.Contains(allowed, mime) && mime != "" {
 		status = prompty.CapabilitySupported
 	}
-	return prompty.RequirementCheck{Requirement: direction + ":" + mime, Status: status, Reason: ""}
+	return prompty.RequirementCheck{
+		Kind:        prompty.CheckMIME,
+		Requirement: direction + ":" + mime,
+		Status:      status,
+		Reason:      "",
+	}
+}
+
+func hasToolHistory(messages []prompty.ChatMessage) bool {
+	for _, msg := range messages {
+		for _, part := range msg.Content {
+			switch part.(type) {
+			case prompty.ToolCallPart, *prompty.ToolCallPart, prompty.ToolResultPart, *prompty.ToolResultPart:
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func historyNeedsNameCorrelation(messages []prompty.ChatMessage) bool {

@@ -64,6 +64,7 @@ func TestSDKOrdinaryUnsignedArgumentsAndIDs(t *testing.T) {
 					Identity:   prompty.ProfileIdentity{Provider: "gemini", Endpoint: server.URL, Model: "fixture"},
 					Provenance: "local SDK conformance fixture",
 					Capabilities: map[string]prompty.CapabilitySupport{
+						prompty.CapabilityTools:        prompty.CapabilitySupported,
 						prompty.CapabilityNativeStream: prompty.CapabilitySupported,
 					},
 				}
@@ -169,9 +170,10 @@ func TestIDlessHistoryRequiresConfirmedNameCorrelation(t *testing.T) {
 			)
 			require.NoError(t, err)
 			profile := prompty.CapabilityProfile{
-				Identity:     prompty.ProfileIdentity{Provider: "gemini", Endpoint: server.URL, Model: "fixture"},
-				Provenance:   "local name correlation conformance",
-				Capabilities: map[string]prompty.CapabilitySupport{prompty.CapabilityToolNameCorrelation: support},
+				Identity:   prompty.ProfileIdentity{Provider: "gemini", Endpoint: server.URL, Model: "fixture"},
+				Provenance: "local name correlation conformance",
+				Capabilities: map[string]prompty.CapabilitySupport{prompty.CapabilityTools: prompty.CapabilitySupported,
+					prompty.CapabilityToolNameCorrelation: support},
 			}
 			client := adapter.NewClient(New(WithClient(sdk), WithModel("fixture"), WithProfiles(server.URL, profile)))
 			execution := prompty.SimplePrompt("fixture").

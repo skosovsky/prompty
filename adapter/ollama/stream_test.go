@@ -207,7 +207,7 @@ func TestCompleteSnapshotAndNameResultMapping(t *testing.T) {
 	var raw api.ChatResponse
 	payload := `{"message":{"tool_calls":[{"function":{"name":"lookup","arguments":{}}}]}}`
 	require.NoError(t, json.Unmarshal([]byte(payload), &raw))
-	a := New()
+	a := New(WithModel("fixture"))
 	// Act.
 	parts, err := a.ParseStreamChunk(&raw)
 	require.NoError(t, err)

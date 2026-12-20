@@ -23,9 +23,9 @@ func SimplePrompt(user string) *PromptExecution {
 	})
 }
 
-// GenerateText is intended for prototyping, scripts, and simple tasks.
-// For production, use prompty-gen and typed facade executions to maintain observability.
-func GenerateText(ctx context.Context, invoker Invoker, prompt string, opts ...Option) (string, error) {
+// GenerateText returns completed plain text. On failure it returns no bytes.
+// Use Execute to inspect metadata or partial content explicitly.
+func GenerateText(ctx context.Context, invoker SyncInvoker, prompt string, opts ...Option) (string, error) {
 	if invoker == nil {
 		return "", errors.New("generate text: invoker is nil")
 	}
@@ -42,7 +42,7 @@ func GenerateText(ctx context.Context, invoker Invoker, prompt string, opts ...O
 
 // GenerateStructured builds a one-message PromptExecution and returns typed structured output in a single model call.
 // For self-correction across attempts, use [NewStructuredExecutor] and an outer orchestrator (timeouts, retries).
-func GenerateStructured[T any](ctx context.Context, invoker Invoker, prompt string) (T, error) {
+func GenerateStructured[T any](ctx context.Context, invoker SyncInvoker, prompt string) (T, error) {
 	var zero T
 
 	if invoker == nil {

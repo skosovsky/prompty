@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/anthropics/anthropic-sdk-go"
+	"github.com/anthropics/anthropic-sdk-go/v2"
 
 	"github.com/skosovsky/prompty"
 	"github.com/skosovsky/prompty/adapter"

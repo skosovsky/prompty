@@ -6,7 +6,7 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/openai/openai-go/v3/responses"
+	"github.com/openai/openai-go/v4/responses"
 
 	"github.com/skosovsky/prompty"
 	"github.com/skosovsky/prompty/adapter"
@@ -24,18 +24,24 @@ func parseRemoteResponse(
 		return result, prompty.ErrRemoteResponseUnknown
 	}
 	// Safe identity can remain reconcilable after malformed accepted output.
-	if responseResourceID.MatchString(raw.ID) && (handle.ProviderID == "" || handle.ProviderID == raw.ID) {
-		if handle.ProviderID == "" {
-			handle.Status = prompty.RemoteResponseUnknown
-		}
+	validID := verifiedID(raw.RawJSON(), "id", raw.ID)
+	if validID && responseResourceID.MatchString(raw.ID) && (handle.ProviderID == "" || handle.ProviderID == raw.ID) {
+		handle.Status = prompty.RemoteResponseUnknown
+		handle.ToolCalls = nil
 		handle.ProviderID = raw.ID
 		result.Handle = &handle
 	}
 	model, modelErr := observedModel(raw.RawJSON(), raw.Model)
-	if !uniqueResponseJSON([]byte(raw.RawJSON())) || !raw.JSON.ID.Valid() ||
+	// Retain an independently observed resource ID for reconciliation. A
+	// malformed or foreign model cannot authorize Previous, even after Get.
+	if modelErr != nil || !raw.JSON.Model.Valid() || model != handle.Identity.Model {
+		handle.Status = prompty.RemoteResponseUnknown
+		handle.ToolCalls = nil
+	}
+	if !validID || !uniqueResponseJSON([]byte(raw.RawJSON())) || !raw.JSON.ID.Valid() ||
 		!raw.JSON.Status.Valid() || handle.ProviderID == "" || raw.ID != handle.ProviderID ||
 		(modelErr == nil && (!raw.JSON.Model.Valid() || model != handle.Identity.Model)) {
-		return result, errors.Join(prompty.ErrRemoteResponseUnknown, modelErr)
+		return invalidRemoteStatus(raw, result, modelErr)
 	}
 	status := prompty.RemoteResponseStatus(raw.Status)
 	if raw.Status == responses.ResponseStatusCancelled {
@@ -44,11 +50,13 @@ func parseRemoteResponse(
 	switch status {
 	case prompty.RemoteResponseQueued, prompty.RemoteResponseRunning, prompty.RemoteResponseCompleted,
 		prompty.RemoteResponseFailed, prompty.RemoteResponseIncomplete, prompty.RemoteResponseCanceled:
-		handle.Status = status
+		if modelErr == nil {
+			handle.Status = status
+		}
 	case prompty.RemoteResponseUnknown:
 		fallthrough
 	default:
-		return result, prompty.ErrRemoteResponseUnknown
+		return invalidRemoteStatus(raw, result, modelErr)
 	}
 	result.Handle = &handle
 	response := prompty.NewResponse(nil)
@@ -64,8 +72,20 @@ func parseRemoteResponse(
 	response.Usage = usage
 	parseErr := errors.Join(
 		modelErr,
-		parseRemoteItems(raw.Output, response, handle.HostedTools, handle.Identity, tools),
+		projectResponseOutput(raw.Output, response, handle, tools),
 	)
+	if status == prompty.RemoteResponseCompleted && !validResponseObject([]byte(raw.RawJSON())) {
+		parseErr = errors.Join(parseErr, prompty.ErrRemoteResponse)
+	}
+	// Only a verified projection can establish the complete pending call set.
+	// Keep the resource ID, but do not grant Previous while selection is pending.
+	if handle.Status == prompty.RemoteResponseCompleted &&
+		(parseErr != nil || response.Outcome != prompty.OutcomeRefusal || hasResponseFunction(raw.Output)) {
+		handle.Status = prompty.RemoteResponseUnknown
+	}
+	if parseErr != nil {
+		response.ContinuationUnavailable = true
+	}
 	if parseErr != nil && response.Outcome != prompty.OutcomeRefusal {
 		response.Outcome = prompty.OutcomeIncomplete
 	}
@@ -84,7 +104,8 @@ func parseRemoteResponse(
 		return result, errors.Join(usageErr, parseErr, metadataErr, adapter.ErrInvalidResponse)
 	}
 	selectionErr := validateResponseToolSelection(response, tools)
-	if parseErr == nil && selectionErr == nil && handle.Status == prompty.RemoteResponseCompleted {
+	if parseErr == nil && selectionErr == nil && status == prompty.RemoteResponseCompleted {
+		handle.Status = prompty.RemoteResponseCompleted
 		handle.ToolCalls = nil
 		if response.Outcome == prompty.OutcomeToolCalls {
 			handle.ToolCalls = make(map[string]string)
@@ -96,23 +117,41 @@ func parseRemoteResponse(
 		}
 	}
 	if response.Outcome == prompty.OutcomeToolCalls {
+		if selectionErr != nil {
+			response.Outcome = prompty.OutcomeIncomplete
+			response.ContinuationUnavailable = true
+		}
 		return result, errors.Join(usageErr, parseErr, metadataErr, selectionErr)
 	}
-	return result, errors.Join(usageErr, parseErr, metadataErr, selectionErr, validateRemoteOutput(schema, response))
+	outputErr := validateRemoteOutput(schema, response)
+	if outputErr != nil || selectionErr != nil {
+		handle.Status = prompty.RemoteResponseUnknown
+		handle.ToolCalls = nil
+		response.Outcome = prompty.OutcomeIncomplete
+		response.ContinuationUnavailable = true
+	}
+	return result, errors.Join(usageErr, parseErr, metadataErr, selectionErr, outputErr)
 }
 
 //nolint:gocognit // Ordered provider protocol checks preserve capture, partial-result and terminal-state semantics.
-func parseRemoteItems(
+func parseResponseParts(
 	items []responses.ResponseOutputItemUnion,
 	response *prompty.Response,
 	hosted []string,
 	profile prompty.ProfileIdentity,
 	tools responseToolContract,
+	project bool,
 ) error {
 	seen := make(map[string]bool)
 	callIDs := make(map[string]bool)
 	for index, item := range items {
-		if (strings.TrimSpace(item.ID) == "" && item.Type != wireFunctionCall) ||
+		if !prompty.JSONDocument(item.RawJSON()).IsValid() || !validResponseRecord([]byte(item.RawJSON())) {
+			if item.Type == wireReasoning {
+				return prompty.ErrProviderState
+			}
+			return prompty.ErrRemoteResponse
+		}
+		if strings.TrimSpace(item.ID) != item.ID || (item.ID == "" && item.Type != wireFunctionCall) ||
 			(item.ID != "" && seen[item.ID]) {
 			return prompty.ErrRemoteResponse
 		}
@@ -132,43 +171,72 @@ func parseRemoteItems(
 			continue
 		}
 		if item.Type == wireWebSearchCall || item.Type == wireFileSearchCall {
+			if item.Status != wireCompleted && item.Status != "failed" &&
+				response.Outcome != prompty.OutcomeIncomplete {
+				return prompty.ErrRemoteResponse
+			}
 			if err := preserveHostedItem(index, item.RawJSON(), hosted, response, profile); err != nil {
 				return err
 			}
 			continue
 		}
-		if item.Type != wireMessage || item.Role != "assistant" {
-			return prompty.ErrRemoteResponse
-		}
-		if item.Status != wireCompleted && item.Status != wireInProgress && item.Status != wireIncomplete {
-			return prompty.ErrRemoteResponse
-		}
-		if item.Status != wireCompleted &&
-			(response.Outcome == prompty.OutcomeCompleted || response.Outcome == prompty.OutcomeToolCalls) {
-			response.Outcome = prompty.OutcomeIncomplete
-		}
-		for _, content := range item.Content {
-			index := len(response.Content)
-			switch content.Type {
-			case wireOutputText:
-				response.Content = append(response.Content, prompty.TextPart{CachePolicy: nil, Text: content.Text})
-				for _, annotation := range content.Annotations {
-					response.Annotations = append(response.Annotations, prompty.PartAnnotation{
-						PartIndex: index, Kind: "openai.responses.annotation", Value: []byte(annotation.RawJSON()),
-					})
-				}
-			case wireRefusal:
-				response.Outcome = prompty.OutcomeRefusal
-				response.Content = append(response.Content, prompty.TextPart{CachePolicy: nil, Text: content.Refusal})
-			default:
-				return prompty.ErrRemoteResponse
-			}
+		if err := projectMessage(item, response, project); err != nil {
+			return err
 		}
 	}
-	return preserveHostedHistory(items, response, profile)
+	return nil
+}
+
+func projectMessage(item responses.ResponseOutputItemUnion, response *prompty.Response, project bool) error {
+	if item.Type != wireMessage || item.Role != wireAssistant {
+		return prompty.ErrRemoteResponse
+	}
+	if item.Status != wireCompleted && item.Status != wireInProgress && item.Status != wireIncomplete {
+		return prompty.ErrRemoteResponse
+	}
+	if item.Status != wireCompleted &&
+		(response.Outcome == prompty.OutcomeCompleted || response.Outcome == prompty.OutcomeToolCalls) {
+		response.Outcome = prompty.OutcomeIncomplete
+	}
+	if err := checkResponseMessage(item); err != nil {
+		return err
+	}
+	if project && item.Phase == phaseCommentary {
+		for _, part := range item.Content {
+			if part.Type == wireRefusal {
+				response.Outcome = prompty.OutcomeRefusal
+			}
+		}
+		return nil
+	}
+	return appendResponseContent(item, response)
+}
+
+func appendResponseContent(item responses.ResponseOutputItemUnion, response *prompty.Response) error {
+	for _, content := range item.Content {
+		index := len(response.Content)
+		switch content.Type {
+		case wireOutputText:
+			response.Content = append(response.Content, prompty.TextPart{CachePolicy: nil, Text: content.Text})
+			for _, annotation := range content.Annotations {
+				response.Annotations = append(response.Annotations, prompty.PartAnnotation{
+					PartIndex: index, Kind: "openai.responses.annotation", Value: []byte(annotation.RawJSON()),
+				})
+			}
+		case wireRefusal:
+			response.Outcome = prompty.OutcomeRefusal
+			response.Content = append(response.Content, prompty.TextPart{CachePolicy: nil, Text: content.Refusal})
+		default:
+			return prompty.ErrRemoteResponse
+		}
+	}
+	return nil
 }
 
 func responseUsage(usage responses.ResponseUsage) (prompty.Usage, error) {
+	if source := usage.RawJSON(); source != "" {
+		return wireUsage(source, "input_tokens", "output_tokens")
+	}
 	var out prompty.Usage
 	out.Mode = prompty.UsageCumulative
 	var failure error
@@ -199,7 +267,7 @@ func responseUsage(usage responses.ResponseUsage) (prompty.Usage, error) {
 }
 
 func uniqueResponseJSON(document []byte) bool {
-	if !json.Valid(document) || len(document) > 16*1024*1024 {
+	if len(document) > 16*1024*1024 || !json.Valid(document) {
 		return false
 	}
 	decoder := json.NewDecoder(bytes.NewReader(document))
@@ -236,4 +304,25 @@ func uniqueResponseValue(decoder *json.Decoder, depth int) bool {
 	}
 	_, err = decoder.Token()
 	return err == nil
+}
+
+func invalidRemoteStatus(
+	raw *responses.Response,
+	result *prompty.RemoteResponseResult,
+	modelErr error,
+) (*prompty.RemoteResponseResult, error) {
+	// Keep only an independently verifiable refusal when a malformed
+	// sibling prevents decoding the exchange as a whole.
+	if explicitResponseRefusal(raw) {
+		result.Response = prompty.NewResponse(nil)
+		result.Response.Outcome = prompty.OutcomeRefusal
+		result.Response.ContinuationUnavailable = true
+		result.Response.Diagnostics = prompty.CloneExecutionDiagnostics(result.Diagnostics)
+		return result, errors.Join(
+			prompty.ErrRemoteResponseUnknown,
+			modelErr,
+			&prompty.OutcomeError{Outcome: prompty.OutcomeRefusal, FinishReason: ""},
+		)
+	}
+	return result, errors.Join(prompty.ErrRemoteResponseUnknown, modelErr)
 }

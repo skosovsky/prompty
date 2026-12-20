@@ -46,9 +46,9 @@ func TestGenerateText_NilResponse(t *testing.T) {
 		},
 	}
 
-	_, err := GenerateText(context.Background(), invoker, "hello")
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "nil response")
+	text, err := GenerateText(context.Background(), invoker, "hello")
+	require.ErrorIs(t, err, ErrResponseOutcome)
+	assert.Empty(t, text)
 }
 
 func TestGenerateStructured_MatchesSingleShotExecutor(t *testing.T) {

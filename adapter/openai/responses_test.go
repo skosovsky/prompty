@@ -12,8 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	sdk "github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
+	sdk "github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
 	"github.com/stretchr/testify/require"
 
 	"github.com/skosovsky/prompty"
@@ -73,7 +73,7 @@ func TestResponsesActualSDKLifecycleAndContinuation(t *testing.T) {
 	// Arrange: independently observed states, then explicit next-turn settings.
 	var calls atomic.Int32
 	requests := make(chan string, 5)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		body, _ := io.ReadAll(request.Body)
 		requests <- request.Method + " " + request.URL.Path + " " + string(body)
 		call := calls.Add(1)
@@ -94,6 +94,20 @@ func TestResponsesActualSDKLifecycleAndContinuation(t *testing.T) {
 	})
 	original := exec.Clone()
 	// Act.
+	adp.base.defaultModel = ""
+	for _, bg := range []bool{false, true} {
+		_, missingErr := adp.Create(
+			t.Context(),
+			prompty.RemoteResponseRequest{Execution: exec, Background: bg, Store: new(true)},
+		)
+		require.ErrorIs(t, missingErr, adapter.ErrInvalidModel)
+	}
+	stream := adp.CreateStream(t.Context(), prompty.RemoteResponseRequest{Execution: exec, Store: new(true)})
+	for range stream.Events() {
+	}
+	require.ErrorIs(t, stream.Status().Err, adapter.ErrInvalidModel)
+	require.Zero(t, calls.Load())
+	adp.base.defaultModel = "fixture"
 	created, err := adp.Create(
 		t.Context(),
 		prompty.RemoteResponseRequest{Execution: exec, Background: true, Store: new(true)},
@@ -103,12 +117,14 @@ func TestResponsesActualSDKLifecycleAndContinuation(t *testing.T) {
 	require.NoError(t, err)
 	handle, err := prompty.DecodeRemoteResponseHandle(wire)
 	require.NoError(t, err)
+	adp.base.defaultModel = "changed-after-create"
 	running, err := adp.Get(t.Context(), handle)
 	require.NoError(t, err)
 	completed, err := adp.Get(t.Context(), *running.Handle)
 	require.NoError(t, err)
 	canceled, err := adp.Cancel(t.Context(), *completed.Handle)
 	require.NoError(t, err)
+	adp.base.defaultModel = "fixture"
 	next, err := adp.Create(t.Context(), prompty.RemoteResponseRequest{
 		Execution: prompty.SimplePrompt("clarify"), Previous: canceled.Handle, Store: new(false),
 	})
@@ -148,7 +164,7 @@ func TestResponsesUnknownAcceptanceNoRetry(t *testing.T) {
 			t.Parallel()
 			// Arrange: remote acceptance is unknowable; SDK would ordinarily retry 500.
 			var calls atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				calls.Add(1)
 				w.WriteHeader(http.StatusInternalServerError)
 				_, _ = io.WriteString(w, `{"error":{"message":"provider-secret"}}`)
@@ -185,12 +201,29 @@ func TestResponsesScopeAndCapabilityPreflight(t *testing.T) {
 	t.Parallel()
 	// Arrange.
 	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		calls.Add(1)
 		writeResponseFixture(w, "completed", "answer")
 	}))
 	defer server.Close()
 	adp := responseFixtureAdapter(server)
+	for _, field := range []string{"account", "endpoint"} {
+		invalid := responseFixtureAdapter(server)
+		if field == "account" {
+			invalid.accountBinding = "account\xff"
+		} else {
+			invalid.base.endpoint = "route\xff"
+			invalid.base.profiles[0].Identity.Endpoint = invalid.base.endpoint
+		}
+
+		_, createErr := invalid.Create(
+			t.Context(),
+			prompty.RemoteResponseRequest{Execution: prompty.SimplePrompt("fixture"), Store: new(true)},
+		)
+
+		require.Error(t, createErr)
+		require.Zero(t, calls.Load())
+	}
 	for _, mutate := range []func(*prompty.RemoteResponseHandle){
 		func(h *prompty.RemoteResponseHandle) { h.Identity.Model = "foreign" },
 		func(h *prompty.RemoteResponseHandle) { h.Identity.Endpoint = "https://foreign.invalid/v1" },
@@ -235,7 +268,7 @@ func TestResponsesUnavailableAndCanceledContextRetainObservation(t *testing.T) {
 	t.Parallel()
 	// Arrange: failed retrieval is not proof of a different execution state.
 	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		calls.Add(1)
 		w.WriteHeader(http.StatusNotFound)
 	}))
@@ -267,7 +300,7 @@ func TestResponsesAcceptedMalformedSourceRetainsIdentity(t *testing.T) {
 			t.Parallel()
 			// Arrange.
 			var calls atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				calls.Add(1)
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = io.WriteString(w, body)
@@ -294,7 +327,7 @@ func TestResponsesOriginalOutputSchemaAndRetrievalBinding(t *testing.T) {
 	// Arrange: a required native schema with a literal beyond float exactness.
 	var calls atomic.Int32
 	requests := make(chan []byte, 2)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		calls.Add(1)
 		body, _ := io.ReadAll(request.Body)
 		requests <- body
@@ -352,7 +385,7 @@ func TestResponsesTerminalOutcomesAndOriginalValidation(t *testing.T) {
 			t.Parallel()
 			// Arrange: valid JSON is not schema success or successful remote completion.
 			var calls atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				calls.Add(1)
 				writeResponseFixture(w, status, `{"id":"invalid"}`)
 			}))
@@ -387,7 +420,7 @@ func TestSDKMalformedResponseIdentityUnavailableCharacterization(t *testing.T) {
 	t.Parallel()
 	// Arrange: accepted response cannot be decoded by the pinned official SDK.
 	var attempts atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		attempts.Add(1)
 		_, _ = io.WriteString(w, `{"id":"resp_accepted",`)
 	}))

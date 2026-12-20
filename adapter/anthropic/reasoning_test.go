@@ -8,8 +8,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/anthropics/anthropic-sdk-go"
-	"github.com/anthropics/anthropic-sdk-go/option"
+	"github.com/anthropics/anthropic-sdk-go/v2"
+	"github.com/anthropics/anthropic-sdk-go/v2/option"
 	"github.com/stretchr/testify/require"
 
 	"github.com/skosovsky/prompty"
@@ -36,7 +36,7 @@ func TestThinkingModesMapToSDKWithoutInferringBudget(t *testing.T) {
 				ProviderSettings: prompty.JSONDocument(tc.settings),
 			}
 			// Act.
-			request, err := New().Translate(exec)
+			request, err := New(WithModel("fixture")).Translate(exec)
 			require.NoError(t, err)
 			payload, err := json.Marshal(request.Thinking)
 			// Assert.
@@ -64,7 +64,7 @@ func TestThinkingInvalidModesAndBudgetsFailBeforeTransport(t *testing.T) {
 			ProviderSettings: prompty.JSONDocument(settings),
 		}
 		// Act: there is no SDK client to reach.
-		_, err := New().Translate(exec)
+		_, err := New(WithModel("fixture")).Translate(exec)
 		// Assert.
 		require.ErrorIs(t, err, adapter.ErrInvalidProviderSettings)
 	}
@@ -88,8 +88,9 @@ func TestCheckedAdaptiveVisibilityAndEffortThroughSDK(t *testing.T) {
 	defer server.Close()
 	sdk := anthropic.NewClient(option.WithBaseURL(server.URL), option.WithAPIKey("fixture"))
 	profile := prompty.CapabilityProfile{
-		Identity:   prompty.ProfileIdentity{Provider: "anthropic", Endpoint: server.URL, Model: "fixture"},
-		Provenance: "local SDK reasoning fixture", ModelOptionsSchema: prompty.JSONDocument(
+		Identity:     prompty.ProfileIdentity{Provider: "anthropic", Endpoint: server.URL, Model: "fixture"},
+		Capabilities: map[string]prompty.CapabilitySupport{prompty.CapabilityReasoning: prompty.CapabilitySupported},
+		Provenance:   "local SDK reasoning fixture", ModelOptionsSchema: prompty.JSONDocument(
 			`{"type":"object","properties":{"provider_settings":{"type":"object","properties":{` +
 				`"thinking_mode":{"const":"adaptive"},"thinking_visibility":{"const":"omitted"},"reasoning_effort":{"const":"high"}},` +
 				`"additionalProperties":false}}}`),

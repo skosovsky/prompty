@@ -54,7 +54,19 @@ func ExampleAdapter_nativeFormatAndThink() {
 	if err != nil {
 		panic(err)
 	}
-	fmt.Println(response.Content[1].(prompty.TextPart).Text)
+	answer := response
+	if prompty.ValidateResponseMetadata(answer) != nil || answer.Outcome != prompty.OutcomeCompleted ||
+		len(answer.Content) != 2 {
+		return
+	}
+	if _, ok := answer.Content[0].(prompty.ReasoningPart); !ok {
+		return
+	}
+	text, textErr := prompty.StrictTextFromParts(answer.Content[1:])
+	if textErr != nil {
+		return
+	}
+	fmt.Println(text)
 
 	// The same endpoint/model refuses a control outside the host's knowledge.
 	execution.ModelOptions.ProviderSettings = prompty.JSONDocument(`{"think":"high"}`)

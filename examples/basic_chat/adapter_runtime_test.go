@@ -24,7 +24,7 @@ func TestRuntimeClient_DescriptorAndEstimator(t *testing.T) {
 	assert.Equal(t, "openai", desc.Name)
 	assert.Empty(t, desc.Profiles, "provider-wide capabilities are not inferred from a name")
 	assert.NotEmpty(t, desc.Endpoint)
-	assert.NotEmpty(t, desc.DefaultModel)
+	assert.Empty(t, desc.DefaultModel)
 
 	estimator, err := client.TokenEstimator()
 	require.NoError(t, err)
@@ -79,7 +79,7 @@ func TestRuntimeClient_DescriptorsForAdapters(t *testing.T) {
 			assert.Equal(t, tt.wantName, desc.Name)
 			assert.Empty(t, desc.Profiles)
 			assert.NotEmpty(t, desc.Endpoint)
-			assert.NotEmpty(t, desc.DefaultModel)
+			assert.Empty(t, desc.DefaultModel)
 		})
 	}
 }

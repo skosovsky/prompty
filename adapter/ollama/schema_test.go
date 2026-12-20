@@ -26,8 +26,9 @@ func (f *schemaTransportFixture) Execute(context.Context, *api.ChatRequest) (*ap
 func TestUnsupportedToolSchemaFailsBeforeDispatch(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct{ name, schema, pointer string }{
-		{"root keyword", `{"type":"object","additionalProperties":false}`, "/additionalProperties"},
-		{"nested minimum", `{"type":"object","properties":{"x":{"type":"integer","minimum":10}}}`, "/properties/x/minimum"},
+		{"boolean child", `{"type":"object","properties":{"a/b~0":false}}`, "/properties/a~1b~00"},
+		{"boolean branch", `{"type":"object","properties":{"x":{"anyOf":[false,{"type":"string"}]}}}`, "/properties/x/anyOf/0"},
+		{"array type", `{"type":["object"]}`, "/type"},
 		{"enum precision", `{"type":"object","properties":{"x":{"type":"integer","enum":[9007199254740993]}}}`, "/properties/x/enum/0"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -128,4 +129,47 @@ func TestNestedRequiredToolSchemaSurvivesSDK(t *testing.T) {
 	// Assert: original required semantics survive the actual SDK wire value.
 	require.NoError(t, err)
 	require.JSONEq(t, string(source), string(encoded))
+}
+
+func TestChatToolSchemaOnWire(t *testing.T) {
+	t.Parallel()
+	for _, schema := range []string{
+		`{"type":"object","properties":{},"additionalProperties":false}`,
+		`{"type":"object","properties":{"x":{"type":"integer","minimum":10}}}`,
+		`{"type":"object","properties":{"x":{"type":"object","required":["n"],"properties":{"n":{"type":"number"}}}}}`,
+	} {
+		t.Run(schema, func(t *testing.T) {
+			t.Parallel()
+			// Arrange
+			chat, calls := qwenServer(t, []string{qwenStop})
+			a := New(WithClient(chat), WithModel(qwenModel))
+			exec := prompty.SimplePrompt("fixture")
+			exec.Tools = []prompty.ToolDefinition{{Name: "lookup", Parameters: prompty.JSONDocument(schema)}}
+			// Act
+			req, err := a.Translate(exec)
+			require.NoError(t, err)
+			_, err = a.Execute(t.Context(), req)
+			// Assert
+			require.NoError(t, err)
+			require.Len(t, calls, 1)
+			sent := <-calls
+			require.Len(t, sent.Tools, 1)
+			wire, err := json.Marshal(sent.Tools[0].Function.Parameters)
+			require.NoError(t, err)
+			require.JSONEq(t, schema, string(wire))
+			require.Equal(t, schema, string(exec.Tools[0].Parameters))
+		})
+	}
+}
+
+func TestImplicitObjectSchema(t *testing.T) {
+	t.Parallel()
+	// Arrange
+	source := prompty.JSONDocument(`{}`)
+	// Act
+	params, err := decodeToolSchema(source)
+	// Assert
+	require.NoError(t, err)
+	require.Equal(t, "object", params.Type)
+	require.NotNil(t, params.Properties)
 }

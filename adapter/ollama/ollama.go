@@ -39,9 +39,9 @@ func WithClient(c ChatClient) Option {
 	return func(a *Adapter) { a.client = c }
 }
 
-// New returns an Adapter with default model set to "llama3.2". Options can override the default model.
+// New requires an explicit model via WithModel or the execution.
 func New(opts ...Option) *Adapter {
-	a := &Adapter{client: nil, endpoint: "", profiles: nil, defaultModel: "llama3.2"}
+	a := &Adapter{client: nil, endpoint: "", profiles: nil, defaultModel: ""}
 	for _, opt := range opts {
 		opt(a)
 	}
@@ -55,9 +55,18 @@ func (a *Adapter) RuntimeDescriptor() adapter.RuntimeDescriptor {
 		endpoint = "http://localhost:11434"
 	}
 	return adapter.CloneRuntimeDescriptor(
-		adapter.RuntimeDescriptor{HostedToolCapabilities: nil, MessageAnnotationCapabilities: nil,
-			Name: wireOllama, Endpoint: endpoint, DefaultModel: a.defaultModel,
-			Profiles: a.profiles, ReasoningSettings: []string{"think"},
+		adapter.RuntimeDescriptor{
+			HostedToolCapabilities:        nil,
+			MessageAnnotationCapabilities: nil,
+			Name:                          wireOllama,
+			Endpoint:                      endpoint,
+			ModelCollections:              nil,
+			ModelInPath:                   false,
+			DefaultModel:                  a.defaultModel,
+			DefaultMaxTokens:              0,
+			ToolResultMediaCapability:     "", NativeOnlyCapability: "", StructuredOutputMIME: "",
+			Profiles:          a.profiles,
+			ReasoningSettings: []string{"think"},
 		},
 	)
 }
@@ -70,7 +79,13 @@ func WithProfiles(endpoint string, profiles ...prompty.CapabilityProfile) Option
 		adapter.RuntimeDescriptor{
 			Name:                          "",
 			Endpoint:                      "",
+			ModelCollections:              nil,
+			ModelInPath:                   false,
 			DefaultModel:                  "",
+			DefaultMaxTokens:              0,
+			ToolResultMediaCapability:     "",
+			NativeOnlyCapability:          "",
+			StructuredOutputMIME:          "",
 			ReasoningSettings:             nil,
 			HostedToolCapabilities:        nil,
 			MessageAnnotationCapabilities: nil,
@@ -88,6 +103,14 @@ func (a *Adapter) Translate(exec *prompty.PromptExecution) (*api.ChatRequest, er
 	if err := a.validateTranslation(exec); err != nil {
 		return nil, err
 	}
+	model, modelErr := adapter.ResolveModel(a.defaultModel, exec.ModelOptions)
+	if modelErr != nil {
+		return nil, modelErr
+	}
+
+	if err := a.checkFormat(model, exec.ResponseFormat != nil); err != nil {
+		return nil, err
+	}
 	working := adapter.PrepareTranslateExecution(exec)
 	if exec.ForcedTool != "" {
 		return nil, fmt.Errorf(
@@ -100,17 +123,9 @@ func (a *Adapter) Translate(exec *prompty.PromptExecution) (*api.ChatRequest, er
 		return nil, err
 	}
 	if _, thinking := settings["think"]; thinking || exec.ResponseFormat != nil {
-		checked := exec.Clone()
-		if thinking {
-			checked.Requirements.Capabilities = append(checked.Requirements.Capabilities, prompty.CapabilityReasoning)
-		}
-		if _, err := adapter.Preflight(a.RuntimeDescriptor(), checked, "", true); err != nil {
+		if _, err := adapter.PreflightTranslation(a.RuntimeDescriptor(), exec); err != nil {
 			return nil, err
 		}
-	}
-	model := a.defaultModel
-	if exec.ModelOptions != nil && exec.ModelOptions.Model != "" {
-		model = exec.ModelOptions.Model
 	}
 	req := &api.ChatRequest{
 		Model:    model,
@@ -119,10 +134,13 @@ func (a *Adapter) Translate(exec *prompty.PromptExecution) (*api.ChatRequest, er
 	if err := a.applyResponseFormat(req, exec); err != nil {
 		return nil, err
 	}
-	if err := applyModelOptions(req, exec); err != nil {
+	if err := applyModelOptions(req, working); err != nil {
 		return nil, err
 	}
 	for _, msg := range working.Messages {
+		if partErr := normalizeHistoryParts(msg.Content); partErr != nil {
+			return nil, partErr
+		}
 		m, err := a.translateMessage(msg)
 		if err != nil {
 			return nil, err
@@ -135,6 +153,30 @@ func (a *Adapter) Translate(exec *prompty.PromptExecution) (*api.ChatRequest, er
 	return req, nil
 }
 
+// normalizeHistoryParts operates only on the private translation clone.
+func normalizeHistoryParts(parts []prompty.ContentPart) error {
+	for i, p := range parts {
+		switch value := p.(type) {
+		case *prompty.MediaPart:
+			if value == nil {
+				return adapter.ErrUnsupportedContentType
+			}
+			parts[i] = *value
+		case *prompty.ToolCallPart:
+			if value == nil {
+				return adapter.ErrUnsupportedContentType
+			}
+			parts[i] = *value
+		case *prompty.ToolResultPart:
+			if value == nil {
+				return adapter.ErrUnsupportedContentType
+			}
+			parts[i] = *value
+		}
+	}
+	return nil
+}
+
 // Execute performs the API call. Requires WithClient. Uses Stream: false for a single response.
 func (a *Adapter) Execute(ctx context.Context, req *api.ChatRequest) (*api.ChatResponse, error) {
 	if a.client == nil {
@@ -142,6 +184,16 @@ func (a *Adapter) Execute(ctx context.Context, req *api.ChatRequest) (*api.ChatR
 	}
 	if req == nil {
 		return nil, adapter.ErrNilExecution
+	}
+	if _, err := adapter.ResolveModel(req.Model, nil); err != nil {
+		return nil, err
+	}
+
+	if err := a.checkFormat(req.Model, len(req.Format) > 0); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	request := *req
 	streamOff := false
@@ -159,7 +211,10 @@ func (a *Adapter) Execute(ctx context.Context, req *api.ChatRequest) (*api.ChatR
 	if err != nil {
 		return nil, safeChatError(ctx, err)
 	}
-	if callbacks != 1 {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if callbacks != 1 || !lastResp.Done {
 		return nil, adapter.ErrInvalidResponse
 	}
 	return &lastResp, nil
@@ -266,29 +321,8 @@ func (a *Adapter) translateMessage(msg prompty.ChatMessage) ([]api.Message, erro
 					return nil, adapter.ErrUnsupportedContentType
 				}
 				for _, cp := range x.Content {
-					if _, ok := cp.(prompty.MediaPart); ok {
-						return nil, fmt.Errorf(
-							"%w: Ollama does not support images in tool result content",
-							adapter.ErrUnsupportedContentType,
-						)
-					}
-				}
-				text, err := prompty.StrictTextFromParts(x.Content)
-				if err != nil {
-					return nil, err
-				}
-				messages = append(messages, api.Message{
-					Role:       "tool",
-					Content:    text,
-					ToolCallID: x.ToolCallID,
-					ToolName:   x.Name,
-				})
-			case *prompty.ToolResultPart:
-				if x == nil || x.IsError {
-					return nil, adapter.ErrUnsupportedContentType
-				}
-				for _, cp := range x.Content {
-					if _, ok := cp.(prompty.MediaPart); ok {
+					switch cp.(type) {
+					case prompty.MediaPart, *prompty.MediaPart:
 						return nil, fmt.Errorf(
 							"%w: Ollama does not support images in tool result content",
 							adapter.ErrUnsupportedContentType,
@@ -464,7 +498,8 @@ func applyOllamaProviderSettings(request *api.ChatRequest, settings map[string]a
 	options := request.Options
 	if raw, ok := settings["think"]; ok {
 		think := &api.ThinkValue{Value: raw}
-		if !think.IsValid() {
+		level, named := raw.(string)
+		if !think.IsValid() || (named && level != "low" && level != "medium" && level != "high") {
 			return adapter.ProviderSettingError("think", errors.New("expected boolean, null, low, medium or high"))
 		}
 		request.Think = think

@@ -5,21 +5,37 @@ import (
 	"encoding/json"
 	"net/http"
 
-	sdk "github.com/openai/openai-go/v3"
+	sdk "github.com/openai/openai-go/v4"
 
 	"github.com/skosovsky/prompty"
 	"github.com/skosovsky/prompty/adapter"
 )
 
+// A missing optional field grants no knowledge. A supplied selector must
+// agree with the validated batch before accepting status or file IDs.
+func matchesBatchModel(raw *sdk.Batch, items []prompty.BatchItemBinding) bool {
+	reported, err := observedModel(raw.RawJSON(), raw.Model)
+	if err != nil {
+		return false
+	}
+	if !raw.JSON.Model.Valid() {
+		return true
+	}
+	return len(items) != 0 && reported == items[0].Identity.Model
+}
+
 func parseOpenAIBatch(raw *sdk.Batch, handle *prompty.BatchHandle) error {
 	if raw == nil || !uniqueResponseJSON([]byte(raw.RawJSON())) || !raw.JSON.ID.Valid() ||
-		!batchPathID.MatchString(raw.ID) ||
+		!validBatchPathID(raw.RawJSON(), "id", raw.ID) ||
 		(handle.ProviderID != "" && handle.ProviderID != raw.ID) {
 		return prompty.ErrBatchUnknown
 	}
 	handle.ProviderID = raw.ID
 	if !raw.JSON.Endpoint.Valid() || raw.Endpoint != batchChatEndpoint || !raw.JSON.InputFileID.Valid() ||
-		!batchPathID.MatchString(raw.InputFileID) {
+		!validBatchPathID(raw.RawJSON(), "input_file_id", raw.InputFileID) {
+		return prompty.ErrBatchScope
+	}
+	if !matchesBatchModel(raw, handle.Items) {
 		return prompty.ErrBatchScope
 	}
 	for _, resource := range handle.Resources {
@@ -54,7 +70,7 @@ func parseOpenAIBatch(raw *sdk.Batch, handle *prompty.BatchHandle) error {
 		if file.id == "" {
 			continue
 		}
-		if !batchPathID.MatchString(file.id) {
+		if !validBatchPathID(raw.RawJSON(), file.kind+"_file_id", file.id) {
 			return prompty.ErrBatchScope
 		}
 		resources = append(resources, prompty.BatchResourceRef{Kind: file.kind, ProviderID: file.id})
@@ -87,7 +103,9 @@ func (b *Batches) parseItem(
 		SourceJSON: prompty.CloneJSONDocument(raw),
 	}
 	var fields map[string]json.RawMessage
-	if json.Unmarshal(raw, &fields) != nil || json.Unmarshal(fields["custom_id"], &item.ID) != nil || item.ID == "" {
+	if json.Unmarshal(raw, &fields) != nil || !fields["custom_id"].IsValid() ||
+		json.Unmarshal(fields["custom_id"], &item.ID) != nil ||
+		item.ID == "" {
 		item.ErrorKind = "invalid_correlation"
 		return item
 	}
@@ -163,4 +181,8 @@ func (b *Batches) parseItem(
 		}
 	}
 	return item
+}
+
+func validBatchPathID(source, field, id string) bool {
+	return batchPathID.MatchString(id) && verifiedID(source, field, id)
 }

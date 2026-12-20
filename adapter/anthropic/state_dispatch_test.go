@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	sdk "github.com/anthropics/anthropic-sdk-go"
-	"github.com/anthropics/anthropic-sdk-go/option"
+	sdk "github.com/anthropics/anthropic-sdk-go/v2"
+	"github.com/anthropics/anthropic-sdk-go/v2/option"
 	"github.com/stretchr/testify/require"
 
 	"github.com/skosovsky/prompty"
@@ -48,7 +48,10 @@ func stateDispatchFixture(t *testing.T) (*Adapter, *httptest.Server, *atomic.Int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		calls.Add(1)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"content":[{"type":"text","text":"unexpected dispatch"}],"stop_reason":"end_turn"}`)
+		_, _ = io.WriteString(
+			w,
+			`{"id":"fixture","role":"assistant","type":"message","content":[{"type":"text","text":"unexpected dispatch"}],"stop_reason":"end_turn"}`,
+		)
 	}))
 	t.Cleanup(server.Close)
 	client := sdk.NewClient(option.WithBaseURL(server.URL), option.WithAPIKey("fixture"))
@@ -68,7 +71,7 @@ func stateDispatchExecution(t *testing.T, adp *Adapter) (*prompty.PromptExecutio
 	t.Helper()
 	var message sdk.Message
 	require.NoError(t, message.UnmarshalJSON([]byte(
-		`{"content":[{"type":"thinking","thinking":"summary","signature":"signature"}],"stop_reason":"end_turn"}`,
+		`{"id":"fixture","role":"assistant","type":"message","content":[{"type":"thinking","thinking":"summary","signature":"signature"}],"stop_reason":"end_turn"}`,
 	)))
 	response, err := adp.ParseResponseForProfile(&message, adp.profiles[0].Identity)
 	require.NoError(t, err)

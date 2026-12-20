@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 
-	"github.com/anthropics/anthropic-sdk-go"
-	"github.com/anthropics/anthropic-sdk-go/option"
+	"github.com/anthropics/anthropic-sdk-go/v2"
+	"github.com/anthropics/anthropic-sdk-go/v2/option"
 
 	"github.com/skosovsky/prompty"
 	"github.com/skosovsky/prompty/adapter"
@@ -45,7 +45,11 @@ func ExampleNewSyntheticOutput() {
 		fmt.Println(err)
 		return
 	}
-	fmt.Println(result.Content[0].(prompty.TextPart).Text)
+	text, textErr := result.CompletedText()
+	if textErr != nil {
+		return
+	}
+	fmt.Println(text)
 	fmt.Println(result.Outcome)
 	// Output:
 	// {"value":7}

@@ -4,15 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net"
-	"net/url"
 	"runtime/debug"
-	"strings"
+
+	"github.com/skosovsky/prompty/internal/diagnostic"
+	"github.com/skosovsky/prompty/internal/errclass"
 
 	"github.com/skosovsky/prompty"
 )
 
 const (
+	captureErrorOperation  = "operation"
 	captureErrorValidation = "validation"
 	captureErrorParse      = "parse"
 	captureErrorRecording  = "capture"
@@ -37,36 +38,58 @@ type ProviderCaptureMetadata[Resp any] interface {
 	CaptureResponseMetadata(Resp) prompty.CaptureRecordMetadata
 }
 
-func captureStreamErrorKind(err error) string {
+func captureStreamErrorKind(err error) (string, bool) {
+	decision, _ := errclass.CheckCancellation(err)
+	return captureFailureKind(err, decision)
+}
+
+// The second result marks an inspection failure. A normal operation error
+// can have the same category without a broken error hook.
+func captureFailureKind(err error, decision errclass.Cancellation) (string, bool) {
+	switch decision {
+	case errclass.Canceled:
+		return captureErrorCanceled, false
+	case errclass.InspectionFailed:
+		return captureErrorOperation, true
+	case errclass.NotCanceled:
+		kind := errclass.Inspect("", func() string { return classifyCapture(err) })
+		if err != nil && kind == "" {
+			return captureErrorOperation, true
+		}
+		return kind, false
+	}
+	return captureErrorOperation, true
+}
+
+func classifyCapture(err error) string {
+	switch diagnostic.Classify(err) {
+	case diagnostic.Recording:
+		return captureErrorRecording
+	case diagnostic.Decode:
+		return captureErrorParse
+	case diagnostic.Schema:
+		return "schema_validation"
+	case diagnostic.Protocol:
+		return "protocol"
+	case diagnostic.Transport:
+		return "transport"
+	case diagnostic.Other:
+	}
 	var validationErr *prompty.ValidationError
-	var requestErr *url.Error
-	var networkErr *net.OpError
 	switch {
 	case err == nil:
 		return ""
-	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
-		return "canceled"
-	case errors.Is(err, prompty.ErrCapture):
-		return captureErrorRecording
-	case errors.Is(err, prompty.ErrResponseOutcome):
-		return "provider_outcome"
-	case errors.Is(err, prompty.ErrSchemaJSONDecode):
-		return captureErrorParse
-	case errors.Is(err, prompty.ErrSchemaMismatch):
-		return "schema_validation"
 	case errors.As(err, &validationErr):
 		return captureErrorValidation
-	case errors.Is(err, prompty.ErrStreamProtocol):
-		return "protocol"
 	case errors.Is(err, ErrInvalidResponse), errors.Is(err, ErrMalformedArgs),
 		errors.Is(err, prompty.ErrUsage),
 		errors.Is(err, prompty.ErrStructuredStream), errors.Is(err, prompty.ErrNonTextResponse),
 		errors.Is(err, prompty.ErrEmptyTextResponse):
 		return captureErrorParse
-	case errors.As(err, &requestErr) && !strings.EqualFold(requestErr.Op, "parse"), errors.As(err, &networkErr):
-		return "transport"
+	case errors.Is(err, prompty.ErrResponseOutcome):
+		return "provider_outcome"
 	default:
-		return "operation"
+		return captureErrorOperation
 	}
 }
 
@@ -132,6 +155,13 @@ func CaptureProviderChunk(ctx context.Context, payload string, metadata prompty.
 			return []byte(payload), nil
 		},
 	)
+}
+
+// RecordProviderChunkEncodingFailure marks a missing semantic frame without
+// retaining SDK errors or provider bytes. A required capture stops the stream.
+func RecordProviderChunkEncodingFailure(ctx context.Context) error {
+	invocation, _ := ctx.Value(captureContextKey{}).(captureInvocation)
+	return invocation.session.RecordFailure(prompty.CaptureProviderChunk, true, "encoding", ErrInvalidResponse)
 }
 
 // DependencyBuildIdentity reports embedded build metadata; absence is explicit.

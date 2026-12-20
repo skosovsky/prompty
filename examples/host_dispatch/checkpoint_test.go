@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/skosovsky/contexty"
+	"github.com/skosovsky/contexty/integration/chat"
 	"github.com/stretchr/testify/require"
 
 	"github.com/skosovsky/prompty"
@@ -116,6 +117,11 @@ func TestCheckpointRejectsUnsupportedRestore(t *testing.T) {
 	}
 }
 
+func historyMapper() chat.Mapper {
+	_, profile := richResponse()
+	return chat.NewMapper(profile)
+}
+
 func TestSemanticContextRoundtrip(t *testing.T) {
 	t.Parallel()
 	// Arrange: exact argument bytes and distinct roles pass through real compilation.
@@ -147,18 +153,28 @@ func TestSemanticContextRoundtrip(t *testing.T) {
 		},
 	}
 	// Act.
-	mapped, err := ToContext(messages, []string{"dev", "user", "assistant", "result"})
+	var records []chat.Record
+	for i, id := range []string{"dev", "user", "assistant", "result"} {
+		records = append(records, chat.Record{ID: id, Message: messages[i]})
+	}
+	mapped, proof, err := ImportHistory(historyMapper(), records, time.Now())
 	require.NoError(t, err)
 	compiled, err := contexty.NewEngine().CompileSnapshot(t.Context(), contexty.CompileRequest{History: mapped})
 	require.NoError(t, err)
-	semanticWire, err := contexty.MarshalMessages(compiled.Payload.History, ContextCodec())
+	semanticWire, err := contexty.MarshalMessages(
+		compiled.Payload.History,
+		contexty.MessageCodec{Extensions: historyMapper().Codec.Extensions},
+	)
 	require.NoError(t, err)
-	persisted, err := contexty.UnmarshalMessages(semanticWire, ContextCodec())
+	persisted, err := contexty.UnmarshalMessages(
+		semanticWire,
+		contexty.MessageCodec{Extensions: historyMapper().Codec.Extensions},
+	)
 	require.NoError(t, err)
-	back, err := FromContext(persisted)
+	back, err := ExportHistory(historyMapper(), persisted, proof, time.Now())
 	// Assert.
 	require.NoError(t, err)
-	require.Equal(t, messages, back)
+	require.Equal(t, records, back)
 	require.Equal(t, "assistant", compiled.Payload.History[2].ID)
 	mapped[1].Parts[1].(contexty.MediaPart).Data[0] = 3
 	require.EqualValues(t, 255, messages[1].Content[1].(prompty.MediaPart).Data[0])
@@ -189,7 +205,11 @@ func TestNativeSemanticUnsupported(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			// Act / Assert.
-			mapped, mapErr := ToContext([]prompty.ChatMessage{tc.message}, []string{"message"})
+			mapped, _, mapErr := ImportHistory(
+				historyMapper(),
+				[]chat.Record{{ID: "message", Message: tc.message}},
+				time.Now(),
+			)
 			require.ErrorIs(t, mapErr, ErrProjection)
 			require.Nil(t, mapped)
 		})
@@ -210,8 +230,13 @@ func TestConsumerSemanticUnsupported(t *testing.T) {
 		contexty.ToolResultPart{Payload: contexty.ToolPayload{Control: &contexty.ToolControl{}}},
 	} {
 		// Arrange / Act.
-		mapped, err := FromContext(
-			[]contexty.Message{{ID: "message", Role: contexty.RoleTool, Parts: []contexty.ContentPart{part}}},
+		mapped, err := ExportHistory(
+			historyMapper(),
+			[]contexty.Message{
+				{ID: "message", Role: contexty.RoleTool, Parts: []contexty.ContentPart{part}},
+			},
+			nil,
+			time.Now(),
 		)
 		// Assert.
 		require.ErrorIs(t, err, ErrProjection)
@@ -219,7 +244,7 @@ func TestConsumerSemanticUnsupported(t *testing.T) {
 	}
 	carrier := contexty.TextMessage(contexty.RoleAssistant, "carrier")
 	carrier.Extensions = []contexty.Extension{responsePayload{}}
-	mapped, err := FromContext([]contexty.Message{carrier})
+	mapped, err := ExportHistory(historyMapper(), []contexty.Message{carrier}, nil, time.Now())
 	require.ErrorIs(t, err, ErrProjection)
 	require.Nil(t, mapped)
 }
@@ -235,16 +260,20 @@ func TestArgumentSidecarRejectsChangedSemantics(t *testing.T) {
 			},
 		},
 	}
-	mapped, err := ToContext(messages, []string{"assistant"})
+	mapped, proof, err := ImportHistory(
+		historyMapper(),
+		[]chat.Record{{ID: "assistant", Message: messages[0]}},
+		time.Now(),
+	)
 	require.NoError(t, err)
 	part := mapped[0].Parts[0].(contexty.ToolCallPart)
 	part.Arguments = contexty.JSONPayload(`{"id":9007199254740992}`)
 	mapped[0].Parts[0] = part
 	// Act / Assert: stale raw sidecar cannot overwrite changed semantic arguments.
-	restored, err := FromContext(mapped)
+	restored, err := ExportHistory(historyMapper(), mapped, proof, time.Now())
 	require.ErrorIs(t, err, ErrProjection)
 	require.Nil(t, restored)
-	wire, err := contexty.MarshalMessages(mapped, ContextCodec())
+	wire, err := contexty.MarshalMessages(mapped, contexty.MessageCodec{Extensions: historyMapper().Codec.Extensions})
 	require.NoError(t, err)
 	_, err = contexty.UnmarshalMessages(wire, contexty.DefaultMessageCodec())
 	require.Error(t, err)
@@ -258,9 +287,15 @@ func TestSemanticMappingRejectsInvalidUTF8(t *testing.T) {
 		prompty.ToolCallPart{ID: "call", Name: "lookup", Args: string([]byte{'{', '"', 'x', '"', ':', '"', 255, '"', '}'})},
 	} {
 		// Arrange / Act.
-		mapped, err := ToContext(
-			[]prompty.ChatMessage{{Role: prompty.RoleAssistant, Content: []prompty.ContentPart{part}}},
-			[]string{"assistant"},
+		mapped, _, err := ImportHistory(
+			historyMapper(),
+			[]chat.Record{
+				{
+					ID:      "assistant",
+					Message: prompty.ChatMessage{Role: prompty.RoleAssistant, Content: []prompty.ContentPart{part}},
+				},
+			},
+			time.Now(),
 		)
 		// Assert.
 		require.ErrorIs(t, err, ErrProjection)
@@ -272,10 +307,94 @@ func TestSemanticMappingRejectsInvalidUTF8(t *testing.T) {
 		contexty.ToolCallPart{ID: "call", Name: "lookup", Arguments: contexty.JSONPayload(string([]byte{'{', '"', 'x', '"', ':', '"', 255, '"', '}'}))},
 	} {
 		// Act / Assert.
-		mapped, err := FromContext(
-			[]contexty.Message{{ID: "assistant", Role: contexty.RoleAssistant, Parts: []contexty.ContentPart{part}}},
+		mapped, err := ExportHistory(
+			historyMapper(),
+			[]contexty.Message{
+				{ID: "assistant", Role: contexty.RoleAssistant, Parts: []contexty.ContentPart{part}},
+			},
+			nil,
+			time.Now(),
 		)
 		require.ErrorIs(t, err, ErrProjection)
 		require.Nil(t, mapped)
+	}
+}
+
+func TestSignedHistory(t *testing.T) {
+	t.Parallel()
+	// Arrange.
+	response, destination := richResponse()
+	response.Content = []prompty.ContentPart{
+		prompty.ToolCallPart{ID: "call", Name: "lookup", Args: `{ "id":9007199254740993 }`},
+	}
+	response.Annotations = nil
+	message, err := response.AssistantMessage()
+	require.NoError(t, err)
+	mapper := chat.NewMapper(destination)
+	now := time.Now()
+	records := []chat.Record{{ID: "signed", Message: message}}
+	// Act.
+	history, proof, err := ImportHistory(mapper, records, now)
+	require.NoError(t, err)
+	wire, err := contexty.MarshalMessages(history, contexty.MessageCodec{Extensions: mapper.Codec.Extensions})
+	require.NoError(t, err)
+	stored, err := contexty.UnmarshalMessages(wire, contexty.MessageCodec{Extensions: mapper.Codec.Extensions})
+	require.NoError(t, err)
+	back, err := ExportHistory(mapper, stored, proof, now)
+	// Assert.
+	require.NoError(t, err)
+	require.Equal(t, records, back)
+	require.Equal(t, []string{"state:signed"}, proof.Mandatory)
+	_, err = ExportHistory(mapper, nil, proof, now)
+	require.ErrorIs(t, err, prompty.ErrStateUnavailable)
+	destination.Model = "elsewhere"
+	_, err = ExportHistory(chat.NewMapper(destination), stored, proof, now)
+	require.Error(t, err)
+}
+
+func TestHistoryIdentity(t *testing.T) {
+	t.Parallel()
+	for _, change := range []string{"id", "name", "empty", "image", "role", "no-proof", "profile"} {
+		t.Run(change, func(t *testing.T) {
+			t.Parallel()
+			// Arrange.
+			mapper := historyMapper()
+			now := time.Now()
+			var part prompty.ContentPart = prompty.ToolCallPart{ID: "original", Name: "read", Args: `{"x":1}`}
+			if change == "image" {
+				part = prompty.MediaPart{MediaType: "image", MIMEType: "image/png"}
+			}
+			message := prompty.ChatMessage{Role: prompty.RoleAssistant, Content: []prompty.ContentPart{part}}
+			history, proof, err := ImportHistory(mapper, []chat.Record{{ID: "asst", Message: message}}, now)
+			if change == "image" {
+				require.ErrorIs(t, err, ErrProjection)
+				require.Nil(t, history)
+				return
+			}
+			require.NoError(t, err)
+			call := history[0].Parts[0].(contexty.ToolCallPart)
+			switch change {
+			case "id":
+				call.ID = "foreign"
+			case "name":
+				call.Name = "other"
+			case "empty":
+				call.ID = ""
+			case "role":
+				history[0].Role = contexty.RoleUser
+			case "profile":
+				destination := mapper.Destination
+				destination.Model = "elsewhere"
+				mapper = chat.NewMapper(destination)
+			case "no-proof":
+				proof = nil
+			}
+			history[0].Parts[0] = call
+			// Act.
+			got, err := ExportHistory(mapper, history, proof, now)
+			// Assert.
+			require.ErrorIs(t, err, ErrProjection)
+			require.Nil(t, got)
+		})
 	}
 }

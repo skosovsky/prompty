@@ -3,6 +3,8 @@ package ollama
 import (
 	"context"
 	"errors"
+	"net/url"
+	"strings"
 
 	"github.com/ollama/ollama/api"
 
@@ -41,4 +43,32 @@ func safeChatError(ctx context.Context, err error) error {
 		return ctx.Err()
 	}
 	return adapter.ErrInvalidResponse
+}
+
+// The SDK client hides its URL. Hosts must declare the actual route, including
+// a negative profile for private proxies to Cloud.
+func (a *Adapter) checkFormat(model string, structured bool) error {
+	if !structured {
+		return nil
+	}
+	route := strings.TrimSpace(a.endpoint)
+	if !strings.Contains(route, "://") && !strings.HasPrefix(route, "//") {
+		route = "//" + route
+	}
+	endpoint, err := url.Parse(route)
+	if err != nil {
+		return adapter.ErrUnsupportedCapability
+	}
+	host := strings.TrimSuffix(strings.ToLower(endpoint.Hostname()), ".")
+	// Match the SDK's source suffix grammar. A registry port and a
+	// model basename ending in "-cloud" do not select a cloud route.
+	cloud := false
+	if _, suffix, found := strings.CutLast(model, ":"); found {
+		tag := strings.ToLower(strings.TrimSpace(suffix))
+		cloud = tag == "cloud" || (!strings.Contains(tag, "/") && strings.HasSuffix(tag, "-cloud"))
+	}
+	if host == "ollama.com" || strings.HasSuffix(host, ".ollama.com") || cloud {
+		return adapter.ErrUnsupportedCapability
+	}
+	return nil
 }

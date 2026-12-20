@@ -44,6 +44,19 @@ Evict(id) starts a new generation for that logical ID; EvictAll does so for ever
 
 Shared fetch work is registry-owned, independent of individual waiter deadlines and context values. Credentials, source configuration and trust belong to the configured instance, not the first caller's context. Waiter cancellation remains individually observable. Close forwards closure to the base; it is not a drain/join of captures and does not itself close the wrapper to future calls. The host owns base lifetime, must stop new admissions and finish/cancel active operations before closure, and must not close a shared base while another owner uses it.
 
+The cache key is the ID alone. For example, give readers with access to different
+catalogues separate fetchers and separate caches even when both request `same`.
+The loader starts with a background context and loses request values. Authorize
+before lookup. On shutdown, stop admission and wait for work to finish, including
+detached loads when a caller has canceled. A waiter returning is insufficient
+evidence that its fetch has exited.
+
+The [registry tests and executable checkpoint example](../registry_isolation_test.go)
+show two independent permission scopes, host shutdown and an application-selected
+ID. The application decides traffic allocation. Persist the recipe checkpoint,
+restore it and verify its descriptor against the selected registry. After eviction
+a changed source with the same ID and version fails digest verification.
+
 HTTP logical IDs are decoded application path names, not pre-escaped URL syntax. Literal percent bytes must be escaped on the wire; a%2fb and a/b identify different sources. Logical nested path separators remain separators, and existing traversal validation still applies. Build Path/RawPath consistently without interpreting encoded dot/slash sequences from an ID. The configured base URL's query is configuration, not syntax supplied by the ID. Query/fragment injection through an ID is forbidden. HTTP's 1 MiB body limit accepts exactly the limit only with observed EOF, rejects an extra byte, and preserves read errors and cancellation at the boundary. Empty progress reads do not prove EOF; response bodies are closed on every path.
 
 Mutable Git refresh errors fail closed by default, including missing remote, auth and unavailable refresh. There is no warning-only stale success. Cancellation/deadline wins at admission, after lock acquisition/refresh and before returning local or immutable-revision bytes; canceled operations return no successful bytes. This applies to Fetch and the corresponding ListIDs/Stat/revision paths. Stale availability, if ever added, requires explicit host policy and visible freshness/error evidence; task45 chooses no stale mode. No refresh retry, watcher or background renewal is introduced.

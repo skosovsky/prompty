@@ -13,11 +13,11 @@ import (
 	"testing"
 	"time"
 
-	anthropicsdk "github.com/anthropics/anthropic-sdk-go"
-	anthropicoption "github.com/anthropics/anthropic-sdk-go/option"
+	anthropicsdk "github.com/anthropics/anthropic-sdk-go/v2"
+	anthropicoption "github.com/anthropics/anthropic-sdk-go/v2/option"
 	"github.com/ollama/ollama/api"
-	openaisdk "github.com/openai/openai-go/v3"
-	openaioption "github.com/openai/openai-go/v3/option"
+	openaisdk "github.com/openai/openai-go/v4"
+	openaioption "github.com/openai/openai-go/v4/option"
 	"github.com/skosovsky/prompty"
 	"github.com/skosovsky/prompty/adapter"
 	"github.com/skosovsky/prompty/adapter/anthropic"
@@ -45,23 +45,28 @@ func check(t *testing.T, ok bool, message string) {
 
 func sdkConsumer(t *testing.T, provider string, server *httptest.Server) prompty.Invoker {
 	t.Helper()
-	profile := prompty.CapabilityProfile{Identity: prompty.ProfileIdentity{Provider: provider, Endpoint: server.URL, Model: "fixture"}, Provenance: "isolated local consumer; no live acceptance", Capabilities: map[string]prompty.CapabilitySupport{
-		prompty.CapabilityTools: prompty.CapabilitySupported, prompty.CapabilityProviderState: prompty.CapabilitySupported, prompty.CapabilityNativeStream: prompty.CapabilitySupported, prompty.CapabilityToolNameCorrelation: prompty.CapabilitySupported}}
+	profile := prompty.CapabilityProfile{Identity: prompty.ProfileIdentity{Provider: provider, Endpoint: server.URL, Model: "fixture"}, Provenance: "isolated local consumer; no live acceptance", OutputMIME: []string{"application/json"}, Capabilities: map[string]prompty.CapabilitySupport{
+		prompty.CapabilityStructuredOutput: prompty.CapabilitySupported, prompty.CapabilityTools: prompty.CapabilitySupported, prompty.CapabilityProviderState: prompty.CapabilitySupported, prompty.CapabilityNativeStream: prompty.CapabilitySupported, prompty.CapabilityToolNameCorrelation: prompty.CapabilitySupported}}
+	return selectionConsumer(t, provider, server, "fixture", profile)
+}
+
+func selectionConsumer(t *testing.T, provider string, server *httptest.Server, fallback string, profiles ...prompty.CapabilityProfile) prompty.Invoker {
+	t.Helper()
 	switch provider {
 	case "gemini":
 		sdk, err := genai.NewClient(t.Context(), &genai.ClientConfig{APIKey: "fixture", Backend: genai.BackendGeminiAPI, HTTPClient: server.Client(), HTTPOptions: genai.HTTPOptions{BaseURL: server.URL, APIVersion: "v1beta"}})
 		must(t, err)
-		return adapter.NewClient(gemini.New(gemini.WithClient(sdk), gemini.WithModel("fixture"), gemini.WithProfiles(server.URL, profile)))
+		return adapter.NewClient(gemini.New(gemini.WithClient(sdk), gemini.WithModel(fallback), gemini.WithProfiles(server.URL, profiles...)))
 	case "ollama":
 		endpoint, err := url.Parse(server.URL)
 		must(t, err)
-		return adapter.NewClient(ollama.New(ollama.WithClient(api.NewClient(endpoint, server.Client())), ollama.WithModel("fixture"), ollama.WithProfiles(server.URL, profile)))
+		return adapter.NewClient(ollama.New(ollama.WithClient(api.NewClient(endpoint, server.Client())), ollama.WithModel(fallback), ollama.WithProfiles(server.URL, profiles...)))
 	case "openai":
 		sdk := openaisdk.NewClient(openaioption.WithAPIKey("fixture"), openaioption.WithBaseURL(server.URL), openaioption.WithHTTPClient(server.Client()))
-		return adapter.NewClient(openai.New(openai.WithClient(&sdk), openai.WithModel("fixture"), openai.WithProfiles(server.URL, profile)))
+		return adapter.NewClient(openai.New(openai.WithClient(&sdk), openai.WithModel(fallback), openai.WithProfiles(server.URL, profiles...)))
 	case "anthropic":
 		sdk := anthropicsdk.NewClient(anthropicoption.WithAPIKey("fixture"), anthropicoption.WithBaseURL(server.URL), anthropicoption.WithHTTPClient(server.Client()))
-		return adapter.NewClient(anthropic.New(anthropic.WithClient(&sdk), anthropic.WithModel("fixture"), anthropic.WithProfiles(server.URL, profile)))
+		return adapter.NewClient(anthropic.New(anthropic.WithClient(&sdk), anthropic.WithModel(fallback), anthropic.WithProfiles(server.URL, profiles...)))
 	default:
 		t.Fatal("unknown fixture provider")
 		return nil
@@ -120,7 +125,7 @@ func TestConsumerOrdinaryNumericAndPresence(t *testing.T) {
 				if provider == "openai" || provider == "anthropic" {
 					args = exactArgs
 				}
-				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 					w.Header().Set("Content-Type", "application/json")
 					_, _ = io.WriteString(w, consumerToolPayload(provider, args, usage)+"\n")
 				}))
@@ -153,7 +158,7 @@ func TestConsumerOrdinaryContinuationAndGates(t *testing.T) {
 				// Arrange: capture subsequent SDK request; fixture signatures test transfer only.
 				var calls atomic.Int32
 				bodies := make(chan string, 8)
-				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					w.Header().Set("Content-Type", "application/json")
 					if provider == "gemini" && mode == prompty.StreamNative {
 						w.Header().Set("Content-Type", "text/event-stream")
@@ -239,7 +244,7 @@ func TestConsumerNativeTrailingAndPartialAccounting(t *testing.T) {
 					if zero {
 						prompt, completion, total = 0, 0, 0
 					}
-					server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 						w.Header().Set("Content-Type", "application/json")
 						if provider == "gemini" {
 							_, _ = io.WriteString(w, "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"STOP\"}]}\n\n")
@@ -283,7 +288,7 @@ func TestConsumerStopRetainsOnlyObservedUsage(t *testing.T) {
 		t.Run(provider, func(t *testing.T) {
 			// Arrange: later usage is deliberately different and must never become observed evidence.
 			var calls atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				calls.Add(1)
 				if provider == "gemini" {
 					w.Header().Set("Content-Type", "text/event-stream")
@@ -311,6 +316,85 @@ func TestConsumerStopRetainsOnlyObservedUsage(t *testing.T) {
 			check(t, stream.Status().Result.Usage.PromptTokens == 7, "unobserved usage consumed")
 			check(t, stream.Status().Result.ContinuationUnavailable, "stopped exchange continuable")
 			check(t, calls.Load() == 1, "consumer stop replayed request")
+		})
+	}
+}
+
+func TestConsumerExplicitSelection(t *testing.T) {
+	for _, provider := range []string{"openai", "anthropic", "gemini", "ollama"} {
+		t.Run(provider, func(t *testing.T) {
+			var calls atomic.Int32
+			var observed atomic.Value
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				var body struct {
+					Model string `json:"model"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				id := body.Model
+				if provider == "gemini" {
+					_, path, _ := strings.Cut(r.URL.Path, "/models/")
+					id, _, _ = strings.Cut(path, ":")
+				}
+				observed.Store(id)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, `{"error":"fixture"}`)
+			}))
+			defer server.Close()
+			a := prompty.CapabilityProfile{Identity: prompty.ProfileIdentity{Provider: provider, Endpoint: server.URL, Model: "A"}, Provenance: "fixture A", Capabilities: map[string]prompty.CapabilitySupport{prompty.CapabilityTools: prompty.CapabilityUnsupported}}
+			b := prompty.CloneCapabilityProfile(a)
+			b.Identity.Model = "B"
+			b.Provenance = "fixture B"
+			b.Capabilities[prompty.CapabilityTools] = prompty.CapabilitySupported
+			for _, tc := range []struct {
+				fallback, id, want string
+				profiles           []prompty.CapabilityProfile
+				required           bool
+			}{
+				{"", "", "", nil, false}, {"A", "  ", "", nil, false}, {" ", "", "", nil, false},
+				{"A", "B", "", []prompty.CapabilityProfile{b, b}, false},
+				{"A", "B2", "", []prompty.CapabilityProfile{b}, true},
+				{"", "A", "A", nil, false}, {"A", "B", "B", []prompty.CapabilityProfile{a, b}, true},
+			} {
+				client := selectionConsumer(t, provider, server, tc.fallback, tc.profiles...)
+				exec := prompty.SimplePrompt("fixture")
+				exec.ModelOptions = &prompty.ModelOptions{Model: tc.id}
+				if tc.required {
+					exec.Requirements.Capabilities = []string{prompty.CapabilityTools}
+				}
+				for _, mode := range []prompty.StreamMode{"", prompty.StreamBuffered, prompty.StreamNative} {
+					if tc.want != "" && mode == prompty.StreamNative {
+						continue
+					}
+					calls.Store(0)
+					_, err := consumerInvoke(t, client, exec, mode)
+					check(t, err != nil, "expected preflight denial or fixture HTTP rejection")
+					if tc.want == "" {
+						check(t, calls.Load() == 0, "preflight dispatched")
+					} else {
+						check(t, calls.Load() == 1 && observed.Load() == tc.want, "wrong model or retry")
+					}
+				}
+			}
+			for _, fault := range []string{"provider", "endpoint", "mime"} {
+				wrong := prompty.CloneCapabilityProfile(b)
+				exec := prompty.SimplePrompt("fixture")
+				exec.Requirements.Capabilities = []string{prompty.CapabilityTools}
+				switch fault {
+				case "provider":
+					wrong.Identity.Provider = provider + ".responses"
+				case "endpoint":
+					wrong.Identity.Endpoint = server.URL + "/other"
+				case "mime":
+					wrong.OutputMIME = []string{"text/plain"}
+					exec.Requirements.OutputMIME = []string{"audio/wav"}
+				}
+				client := selectionConsumer(t, provider, server, "B", wrong)
+				calls.Store(0)
+				_, err := client.Execute(t.Context(), exec)
+				check(t, err != nil && calls.Load() == 0, "profile crossed destination or MIME gate")
+			}
 		})
 	}
 }

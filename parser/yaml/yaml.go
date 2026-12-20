@@ -8,7 +8,7 @@ import (
 	"io"
 	"maps"
 
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v4"
 
 	"github.com/skosovsky/prompty"
 	"github.com/skosovsky/prompty/manifest"

@@ -54,8 +54,8 @@ func TestStructuredEmptyFragmentsAreNoOps(t *testing.T) {
 	)
 	require.ErrorIs(t, err, ErrEmptyTextResponse)
 	var nilText *TextPart
-	for _, parts := range [][]ContentPart{{nilText}, {nil}, {MediaPart{MIMEType: "image/png", Data: []byte{1}}}} {
-		_, err = strictTextPartsFromContent(parts)
+	for _, part := range []ContentPart{nilText, nil, MediaPart{MIMEType: "image/png", Data: []byte{1}}} {
+		_, err = strictStreamText(part)
 		require.Error(t, err)
 	}
 }

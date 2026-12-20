@@ -47,7 +47,7 @@ func TestStrictSchemaRejectsLossBeforeDispatch(t *testing.T) {
 					Model:    "fixture",
 				},
 				Provenance: "local strict mapping fixture",
-				Capabilities: map[string]prompty.CapabilitySupport{
+				OutputMIME: []string{"application/json"}, Capabilities: map[string]prompty.CapabilitySupport{
 					prompty.CapabilityStructuredOutput: prompty.CapabilitySupported,
 				},
 			}

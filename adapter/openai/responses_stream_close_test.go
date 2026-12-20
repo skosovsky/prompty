@@ -69,7 +69,7 @@ func TestResponsesCreateStreamCloseReleasesBodyAndIsolatesConcurrentStream(t *te
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	releaseSecond := make(chan struct{})
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		body, _ := io.ReadAll(request.Body)
 		events := mixedResponseSSEFixture(true)
 		const prefix = 7

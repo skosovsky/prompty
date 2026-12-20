@@ -123,7 +123,7 @@ prompty-gen list
 ```go
 reg, _ := fileregistry.New("./prompts", fileregistry.WithParser(yaml.New()))
 catalog := NewPromptCatalog(reg)
-var invoker prompty.Invoker // e.g. adapter.NewClient(openaiAdapter)
+var invoker prompty.SyncInvoker // e.g. adapter.NewClient(openaiAdapter)
 
 // 1. Typed recipe промпта
 recipe, err := catalog.NewSupportAgentRecipe(ctx, SupportAgentInput{
@@ -149,8 +149,16 @@ if err != nil {
 	return err
 }
 
-// 2. Выполнение — на ваше усмотрение (adapter.NewClient(...), middleware, streaming и т.д.)
+// 2. Для запроса с инструментами сохраните ответ целиком.
 resp, err := invoker.Execute(ctx, exec)
+if err != nil {
+    return err
+}
+if err := prompty.ValidateResponseMetadata(resp); err != nil {
+    return err
+}
+// Выберите обработчик по resp.Outcome. Для обычного текста без
+// инструментов вызывайте prompty.ExecuteAsText(ctx, invoker, exec).
 ```
 
 ### Full flow checklist
@@ -314,3 +322,11 @@ live filesystem сами по себе не атомарны. Git/Postgres revis
 приложение. Генератор не принимает готовые digest и не отключает проверку целостности.
 Потребитель может использовать generated descriptor напрямую, без нормализации
 source descriptors и без удаления unreachable Go AST.
+
+### Model selection after generation
+
+Recipes preserve the manifest's explicit `model_options.model`. Generation
+does not choose a provider model. If the manifest omits it, set WithModel
+on the application adapter or provide the execution ID before dispatch.
+Regenerate and test service and batch paths with their own profiles.
+See [model migration](../../docs/migration.md#explicit-model-selection).

@@ -8,9 +8,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/anthropics/anthropic-sdk-go"
-	"github.com/anthropics/anthropic-sdk-go/option"
-	"github.com/anthropics/anthropic-sdk-go/shared/constant"
+	"github.com/anthropics/anthropic-sdk-go/v2"
+	"github.com/anthropics/anthropic-sdk-go/v2/option"
+	"github.com/anthropics/anthropic-sdk-go/v2/shared/constant"
 
 	"github.com/skosovsky/prompty"
 	"github.com/skosovsky/prompty/adapter"
@@ -28,6 +28,9 @@ type Adapter struct {
 	profiles     []prompty.CapabilityProfile
 }
 
+// Pin the operation version after client defaults on every request.
+const messagesVersion = "2026-10-21"
+
 // Option configures an Adapter (e.g. WithModel, WithClient).
 type Option func(*Adapter)
 
@@ -41,9 +44,9 @@ func WithClient(c *anthropic.Client) Option {
 	return func(a *Adapter) { a.client = c }
 }
 
-// New returns an Adapter with a default model. Options can override the default model.
+// New requires an explicit model via WithModel or the execution.
 func New(opts ...Option) *Adapter {
-	a := &Adapter{client: nil, endpoint: "", profiles: nil, defaultModel: "claude-sonnet-4-5-20250929"}
+	a := &Adapter{client: nil, endpoint: "", profiles: nil, defaultModel: ""}
 	for _, opt := range opts {
 		opt(a)
 	}
@@ -57,9 +60,20 @@ func (a *Adapter) RuntimeDescriptor() adapter.RuntimeDescriptor {
 		endpoint = "https://api.anthropic.com"
 	}
 	return adapter.CloneRuntimeDescriptor(adapter.RuntimeDescriptor{
-		Name: wireAnthropic, Endpoint: endpoint, DefaultModel: a.defaultModel,
-		Profiles:          a.profiles,
-		ReasoningSettings: []string{"thinking_mode", "thinking_budget", "thinking_visibility", "reasoning_effort"},
+		Name:                      wireAnthropic,
+		Endpoint:                  endpoint,
+		ModelCollections:          nil,
+		ModelInPath:               false,
+		DefaultModel:              a.defaultModel,
+		DefaultMaxTokens:          defaultMaxTokens,
+		ToolResultMediaCapability: "", NativeOnlyCapability: "", StructuredOutputMIME: "",
+		Profiles: a.profiles,
+		ReasoningSettings: []string{
+			"thinking_mode",
+			"thinking_budget",
+			"thinking_visibility",
+			"reasoning_effort",
+		},
 		HostedToolCapabilities: map[string]string{HostedWebSearch: prompty.CapabilityHostedWebSearch,
 			HostedWebFetch: prompty.CapabilityHostedWebFetch},
 		MessageAnnotationCapabilities: map[string][]string{
@@ -78,7 +92,13 @@ func WithProfiles(endpoint string, profiles ...prompty.CapabilityProfile) Option
 		adapter.RuntimeDescriptor{
 			Name:                          "",
 			Endpoint:                      "",
+			ModelCollections:              nil,
+			ModelInPath:                   false,
 			DefaultModel:                  "",
+			DefaultMaxTokens:              0,
+			ToolResultMediaCapability:     "",
+			NativeOnlyCapability:          "",
+			StructuredOutputMIME:          "",
 			ReasoningSettings:             nil,
 			HostedToolCapabilities:        nil,
 			MessageAnnotationCapabilities: nil,
@@ -96,6 +116,11 @@ func (a *Adapter) Translate(exec *prompty.PromptExecution) (*anthropic.MessageNe
 	if err := adapter.ValidateExecution(exec); err != nil {
 		return nil, err
 	}
+	model, modelErr := adapter.ResolveModel(a.defaultModel, exec.ModelOptions)
+	if modelErr != nil {
+		return nil, modelErr
+	}
+
 	if err := adapter.ValidateMessageAnnotationMappings(exec, a.RuntimeDescriptor()); err != nil {
 		return nil, err
 	}
@@ -114,12 +139,7 @@ func (a *Adapter) Translate(exec *prompty.PromptExecution) (*anthropic.MessageNe
 		return nil, err
 	}
 	if len(hosted) > 0 || hasHostedHistory(working.Messages) {
-		if _, preflightErr := adapter.Preflight(
-			a.RuntimeDescriptor(),
-			working,
-			prompty.StreamBuffered,
-			true,
-		); preflightErr != nil {
+		if _, preflightErr := adapter.PreflightTranslation(a.RuntimeDescriptor(), working); preflightErr != nil {
 			return nil, preflightErr
 		}
 	}
@@ -128,7 +148,7 @@ func (a *Adapter) Translate(exec *prompty.PromptExecution) (*anthropic.MessageNe
 	}
 	params := &anthropic.MessageNewParams{
 		MaxTokens: defaultMaxTokens,
-		Model:     a.defaultModel,
+		Model:     model,
 		Tools:     hosted,
 	}
 	if optionsErr := applyModelOptions(params, exec); optionsErr != nil {
@@ -611,16 +631,27 @@ func (a *Adapter) Execute(ctx context.Context, req *anthropic.MessageNewParams) 
 	if req == nil {
 		return nil, adapter.ErrNilExecution
 	}
-	raw, err := a.client.Messages.New(ctx, *req, option.WithMaxRetries(0))
+	if _, err := adapter.ResolveModel(req.Model, nil); err != nil {
+		return nil, err
+	}
+
+	raw, err := a.client.Messages.New(
+		ctx,
+		*req,
+		option.WithMaxRetries(0),
+		option.WithHeader("Anthropic-Version", messagesVersion),
+	)
 	return raw, adapter.SafeProviderError(ctx, err)
 }
 
 // ParseResponse converts *anthropic.Message into *prompty.Response.
 func (a *Adapter) ParseResponse(msg *anthropic.Message) (*prompty.Response, error) {
-	desc := a.RuntimeDescriptor()
-	return a.ParseResponseForProfile(msg, prompty.ProfileIdentity{ModelFamily: "",
-		Provider: desc.Name, Endpoint: desc.Endpoint, Model: desc.DefaultModel,
-	})
+	// A raw response carries no verified request identity. Never bind signed
+	// continuation state to a fallback that the request could have overridden.
+	return a.ParseResponseForProfile(
+		msg,
+		prompty.ProfileIdentity{Provider: "", Endpoint: "", Model: "", ModelFamily: ""},
+	)
 }
 
 // ParseResponseForProfile binds opaque continuation blocks to the effective request destination.
@@ -633,25 +664,29 @@ func (a *Adapter) ParseResponseForProfile(
 	if msg == nil {
 		return nil, adapter.ErrInvalidResponse
 	}
+	if !consistentStop(msg) {
+		return invalidStop(msg), adapter.ErrInvalidResponse
+	}
 	var out []prompty.ContentPart
 	var states []prompty.PartState
 	var annotations []prompty.PartAnnotation
+	partial := func(err error) (*prompty.Response, error) {
+		r := invalidStop(msg)
+		r.Content, r.ProviderState, r.Annotations = out, states, annotations
+		return r, err
+	}
 	for _, block := range msg.Content {
 		if err := validateConsumedBlockSource(block); err != nil {
-			return partialAnthropicSourceFailure(out, states, annotations, err)
+			return partial(err)
 		}
 		switch block.Type {
 		case wireText:
 			index := len(out)
 			out = append(out, prompty.TextPart{CachePolicy: nil, Text: block.Text})
 			for _, citation := range block.Citations {
-				value := prompty.JSONDocument(citation.RawJSON())
-				if len(value) == 0 {
-					var err error
-					value, err = prompty.MarshalJSONDocument(citation)
-					if err != nil {
-						return nil, adapter.ErrInvalidResponse
-					}
+				value, err := citationDocument(citation)
+				if err != nil {
+					return partial(err)
 				}
 				annotations = append(annotations, prompty.PartAnnotation{
 					PartIndex: index, Kind: wireAnthropicCitation, Value: value,
@@ -660,18 +695,14 @@ func (a *Adapter) ParseResponseForProfile(
 		case wireThinking, wireRedactedThinking:
 			state, part, err := thinkingState(block, len(out), destination)
 			if err != nil {
-				return nil, err
+				return partial(err)
 			}
 			states = append(states, state)
 			out = append(out, part)
 		case wireToolUse:
 			args := string(block.Input)
 			if args == "" {
-				return nil, fmt.Errorf(
-					"%w: empty tool_use args for %q",
-					adapter.ErrMalformedArgs,
-					block.Name,
-				)
+				return partial(adapter.ErrMalformedArgs)
 			}
 			out = append(
 				out,
@@ -681,16 +712,11 @@ func (a *Adapter) ParseResponseForProfile(
 			// Hosted execution remains provider metadata; source validation below
 			// checks types and call/result linkage without authorizing a handler.
 		default:
-			blockType := block.Type
-			if blockType == "" {
-				blockType = "<empty>"
-			}
-			return nil, fmt.Errorf(
-				"%w: unknown content block type %q",
-				adapter.ErrUnsupportedContentType,
-				blockType,
-			)
+			return partial(adapter.ErrUnsupportedContentType)
 		}
+	}
+	if !validCallSet(msg) {
+		return invalidStop(msg), adapter.ErrInvalidResponse
 	}
 	outcome := anthropicOutcome(msg.StopReason)
 	if len(out) == 0 && (msg.StopReason == "" || outcome == prompty.OutcomeToolCalls) {
@@ -705,6 +731,9 @@ func (a *Adapter) ParseResponseForProfile(
 	resp.ProviderState = states
 	resp.Annotations = annotations
 	if err := preserveHostedHistory(msg, resp, destination); err != nil {
+		return partial(err)
+	}
+	if err := prompty.ValidateMessageAnnotations(resp.MessageAnnotations); err != nil {
 		return nil, err
 	}
 	resp.Outcome = outcome
@@ -775,12 +804,12 @@ func usageFromAnthropic(usage anthropic.Usage) (prompty.Usage, error) {
 	if writeKnown && writeErr == nil {
 		out.Known = append(out.Known, prompty.UsageCacheWrite)
 	}
-	return out, errors.Join(sourceErr, inputErr, outputErr, readErr, writeErr, promptErr, totalErr)
+	thinkingErr := addReasoningUsage(&out, usage, outputKnown)
+	return out, errors.Join(sourceErr, inputErr, outputErr, readErr, writeErr, promptErr, totalErr, thinkingErr)
 }
 
 func anthropicProviderSettingKeys() []string {
 	return []string{
-		"top_k",
 		"stop_sequences",
 		"thinking_mode",
 		"thinking_budget",
@@ -796,16 +825,6 @@ func applyAnthropicProviderSettings(params *anthropic.MessageNewParams, settings
 	if err := adapter.RejectUnknownProviderSettingKeys(settings, anthropicProviderSettingKeys()); err != nil {
 		return err
 	}
-	if raw, ok := settings["top_k"]; ok {
-		topK, err := cast.ToInt32(raw)
-		if err != nil {
-			return adapter.ProviderSettingError("top_k", err)
-		}
-		if err := adapter.ValidateInt32Min("top_k", topK, 1); err != nil {
-			return err
-		}
-		params.TopK = anthropic.Int(int64(topK))
-	}
 	if raw, ok := settings["stop_sequences"]; ok {
 		stops, err := cast.ToStringSlice(raw)
 		if err != nil {
@@ -820,17 +839,14 @@ func applyModelOptions(params *anthropic.MessageNewParams, exec *prompty.PromptE
 	if exec.ModelOptions == nil {
 		return nil
 	}
-	if exec.ModelOptions.Model != "" {
-		params.Model = exec.ModelOptions.Model
-	}
 	if exec.ModelOptions.MaxTokens != nil {
 		params.MaxTokens = *exec.ModelOptions.MaxTokens
 	}
-	if exec.ModelOptions.Temperature != nil {
-		params.Temperature = anthropic.Float(*exec.ModelOptions.Temperature)
-	}
-	if exec.ModelOptions.TopP != nil {
-		params.TopP = anthropic.Float(*exec.ModelOptions.TopP)
+	if exec.ModelOptions.Temperature != nil || exec.ModelOptions.TopP != nil {
+		return fmt.Errorf(
+			"%w: Anthropic Messages does not accept temperature or top_p",
+			adapter.ErrInvalidProviderSettings,
+		)
 	}
 	if len(exec.ModelOptions.Stop) > 0 {
 		params.StopSequences = exec.ModelOptions.Stop

@@ -146,7 +146,7 @@ func TestObservedSourceReadFailureClosesBodyWithoutReplay(t *testing.T) {
 		HTTPOptions: genai.HTTPOptions{BaseURL: "https://fixture.invalid", APIVersion: "v1beta"},
 	})
 	require.NoError(t, err)
-	client := adapter.NewClient(New(WithClient(sdk), WithProfiles("https://fixture.invalid")))
+	client := adapter.NewClient(New(WithModel("fixture"), WithClient(sdk), WithProfiles("https://fixture.invalid")))
 	// Act.
 	result, err := client.Execute(context.Background(), prompty.SimplePrompt("fixture"))
 	// Assert: partial original bytes cannot become a response or another provider call.
@@ -199,7 +199,7 @@ func TestObservedClientRetainsCallerRedirectDenial(t *testing.T) {
 		HTTPOptions: genai.HTTPOptions{BaseURL: server.URL, APIVersion: "v1beta"},
 	})
 	require.NoError(t, err)
-	client := adapter.NewClient(New(WithClient(sdk), WithProfiles(server.URL)))
+	client := adapter.NewClient(New(WithModel("fixture"), WithClient(sdk), WithProfiles(server.URL)))
 	// Act.
 	result, err := client.Execute(context.Background(), prompty.SimplePrompt("fixture"))
 	// Assert: observation does not replace or weaken caller policy.

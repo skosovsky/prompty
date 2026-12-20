@@ -159,3 +159,86 @@ func TestTask43ThinkAndFormatFailBeforeIO(t *testing.T) {
 		})
 	}
 }
+
+func TestExplicitNativeOutputProfile(t *testing.T) {
+	t.Parallel()
+	profile := task43Profile("fixture.endpoint")
+	delete(profile.Capabilities, prompty.CapabilityStructuredOutput)
+	profile.Capabilities["native_json_schema"] = prompty.CapabilitySupported
+	exec := prompty.SimplePrompt("fixture")
+	exec.ModelOptions = &prompty.ModelOptions{Model: "fixture"}
+	exec.ResponseFormat = &prompty.SchemaDefinition{Schema: prompty.JSONDocument(formatFixtureSchema)}
+	exec.Requirements.Capabilities = []string{prompty.CapabilityNativeStream}
+	adp := New(WithModel("other"), WithProfiles(profile.Identity.Endpoint, profile))
+
+	_, err := adapter.Prepare(adp, exec, prompty.StreamNative)
+	_, syncErr := adapter.Prepare(adp, exec, "")
+
+	require.NoError(t, err)
+	require.ErrorIs(t, syncErr, adapter.ErrUnsupportedCapability)
+}
+
+func TestChatExplicitThinkOnWire(t *testing.T) {
+	t.Parallel()
+	for _, value := range []string{"false", "null"} {
+		t.Run(value, func(t *testing.T) {
+			t.Parallel()
+			// Arrange
+			sent := make(chan map[string]json.RawMessage, 2)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]json.RawMessage
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Error(err)
+					return
+				}
+				sent <- body
+				_, _ = fmt.Fprintln(w, qwenStop)
+			}))
+			t.Cleanup(server.Close)
+			endpoint, err := url.Parse(server.URL)
+			require.NoError(t, err)
+			a := New(
+				WithModel("fixture"),
+				WithClient(api.NewClient(endpoint, server.Client())),
+				WithProfiles(server.URL, task43Profile(server.URL)),
+			)
+			exec := prompty.SimplePrompt("fixture")
+			exec.ModelOptions = &prompty.ModelOptions{ProviderSettings: prompty.JSONDocument(`{"think":` + value + `}`)}
+			// Act
+			req, err := a.Translate(exec)
+			require.NoError(t, err)
+			_, err = a.Execute(t.Context(), req)
+			// Assert
+			require.NoError(t, err)
+			require.Len(t, sent, 1)
+			wire := <-sent
+			require.Equal(t, value, string(wire["think"]))
+			require.NotContains(t, string(wire["options"]), "think")
+		})
+	}
+}
+
+func TestCloudProfileBlocksBeforeChat(t *testing.T) {
+	t.Parallel()
+	// Arrange an explicit negative profile and local transport spy.
+	const endpoint = "https://ollama.com"
+	profile := task43Profile(endpoint)
+	profile.Capabilities[prompty.CapabilityStructuredOutput] = prompty.CapabilityUnsupported
+	chat, calls := qwenServer(t, []string{qwenStop})
+	a := New(WithModel("fixture"), WithProfiles(endpoint, profile), WithClient(chat))
+	exec := prompty.SimplePrompt("fixture")
+	exec.ResponseFormat = &prompty.SchemaDefinition{Schema: prompty.JSONDocument(formatFixtureSchema)}
+	raw := &api.ChatRequest{Model: "fixture", Format: json.RawMessage(formatFixtureSchema)}
+	// Act
+	_, checkedErr := adapter.NewClient(a).Execute(t.Context(), exec)
+	_, syncErr := a.Execute(t.Context(), raw)
+	var streamErr error
+	for _, err := range a.StreamEvents(t.Context(), raw) {
+		streamErr = err
+	}
+	// Assert
+	require.ErrorIs(t, checkedErr, adapter.ErrUnsupportedCapability)
+	require.ErrorIs(t, syncErr, adapter.ErrUnsupportedCapability)
+	require.ErrorIs(t, streamErr, adapter.ErrUnsupportedCapability)
+	require.Empty(t, calls)
+}

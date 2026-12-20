@@ -29,3 +29,26 @@ func TestNameCorrelationOverrideCannotInventMapper(t *testing.T) {
 		require.Zero(t, fixture.calls)
 	}
 }
+
+func TestHistoryRequiresToolsWithoutDeclarations(t *testing.T) {
+	t.Parallel()
+	for _, id := range []string{"c1", ""} {
+		for _, part := range []prompty.ContentPart{prompty.ToolCallPart{ID: id, Name: "lookup", Args: "{}"}, &prompty.ToolResultPart{ToolCallID: id, Name: "lookup"}} {
+			desc := fixtureDescriptor()
+			desc.Profiles[0].Capabilities[prompty.CapabilityTools] = prompty.CapabilityUnsupported
+			desc.Profiles[0].Capabilities[prompty.CapabilityToolNameCorrelation] = prompty.CapabilitySupported
+			exec := prompty.SimplePrompt("fixture")
+			role := prompty.RoleAssistant
+			if _, ok := part.(*prompty.ToolResultPart); ok {
+				role = prompty.RoleTool
+			}
+			exec = exec.AddMessage(prompty.ChatMessage{Role: role, Content: []prompty.ContentPart{part}})
+
+			_, generationErr := Preflight(desc, exec, "", false)
+			_, cacheErr := PreflightInputOperation(desc, exec)
+
+			require.ErrorIs(t, generationErr, ErrUnsupportedCapability)
+			require.ErrorIs(t, cacheErr, ErrUnsupportedCapability)
+		}
+	}
+}

@@ -10,8 +10,8 @@ permissions:
 env:
   GOWORK: 'off'
   CGO_ENABLED: '1'
-  GO_VERSION: '1.27.2'
-  LINT_VERSION: '2.14.0'
+  GO_VERSION: '1.27.5'
+  LINT_VERSION: '2.16.0'
 jobs:
   check:
     runs-on: ubuntu-latest
@@ -21,7 +21,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-go@v7.0.0
+      - uses: actions/setup-go@v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}
           cache-dependency-path: '**/go.sum'
@@ -38,7 +38,7 @@ jobs:
       - name: Required system tools
         shell: bash
         run: |
-          for tool in git bash make cc; do
+          for tool in git bash make cc python3; do
             command -v "$tool" || exit 1
           done
       - name: Lint
@@ -49,3 +49,16 @@ jobs:
         run: make test-integration
       - name: End-to-end tests
         run: make test-e2e
+      - name: Verify independent SDK consumers and generated recipes
+        shell: bash
+        run: |
+          scripts/verify-sdk-consumer.sh v0.17.3
+          scripts/verify-sdk-consumer.sh
+          scripts/verify-generated.sh v0.17.3
+          scripts/verify-generated.sh
+      - name: Compare historical contracts with candidate expectations
+        shell: bash
+        run: |
+          scripts/verify-downstream.sh tags
+          scripts/verify-downstream.sh candidate
+          bash scripts/verify-turns.sh

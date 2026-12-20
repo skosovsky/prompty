@@ -39,14 +39,19 @@ func toolCallsFromContent(parts []ContentPart) ([]ToolCallPart, error) {
 	return out, nil
 }
 
+const (
+	skippedSibling   = "Tool call was not executed because the tool batch must be regenerated after validation errors in sibling calls."
+	invalidArguments = "Tool arguments failed validation."
+)
+
 func toolValidationResults(toolCalls []ToolCallPart, callErrs []error) []ContentPart {
 	results := make([]ContentPart, 0, len(toolCalls))
 	for i, toolCall := range toolCalls {
-		msg := "Tool call was not executed because the tool batch must be regenerated after validation errors in sibling calls."
+		msg := skippedSibling
 		if callErrs[i] != nil {
-			msg = callErrs[i].Error()
+			msg = invalidArguments
 		}
-		results = append(results, newToolResultPart(toolCall.ID, toolCall.Name, msg, true))
+		results = append(results, newToolErrorPart(toolCall.ID, toolCall.Name, msg))
 	}
 	return results
 }

@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	sdk "github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
+	sdk "github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
 	"github.com/stretchr/testify/require"
 
 	"github.com/skosovsky/prompty"
@@ -24,7 +24,7 @@ func TestResponsesActiveInterruptionPreservesKnownIdentity(t *testing.T) {
 			t.Run(operation+"/"+map[bool]string{false: "cancel", true: "deadline"}[deadline], func(t *testing.T) {
 				t.Parallel()
 				// Arrange: SDK receives HTTP acceptance, but body never reaches complete JSON.
-				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 					writeResponseFixture(w, "completed", "reconciled")
 				}))
 				defer server.Close()

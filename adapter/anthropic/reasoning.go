@@ -3,7 +3,7 @@ package anthropic
 import (
 	"errors"
 
-	"github.com/anthropics/anthropic-sdk-go"
+	"github.com/anthropics/anthropic-sdk-go/v2"
 
 	"github.com/skosovsky/prompty/adapter"
 	"github.com/skosovsky/prompty/internal/cast"

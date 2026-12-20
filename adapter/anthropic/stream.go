@@ -1,16 +1,19 @@
 package anthropic
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"iter"
 	"maps"
+	"slices"
 	"strings"
+	"sync"
 
-	"github.com/anthropics/anthropic-sdk-go"
-	"github.com/anthropics/anthropic-sdk-go/option"
+	"github.com/anthropics/anthropic-sdk-go/v2"
+	"github.com/anthropics/anthropic-sdk-go/v2/option"
 
 	"github.com/skosovsky/prompty"
 	"github.com/skosovsky/prompty/adapter"
@@ -28,26 +31,56 @@ func (a *Adapter) StreamEvents(
 	return a.StreamEventsForProfile(ctx, req, destination)
 }
 
+func (a *Adapter) checkStream(req *anthropic.MessageNewParams, destination prompty.ProfileIdentity) error {
+	if a.client == nil {
+		return adapter.ErrNoClient
+	}
+	if req == nil {
+		return adapter.ErrNilExecution
+	}
+	if _, err := adapter.ResolveModel(req.Model, nil); err != nil {
+		return err
+	}
+	if destination.Model != req.Model || destination.Provider != wireAnthropic || destination.Endpoint != a.endpoint {
+		return adapter.ErrInvalidProfile
+	}
+	return nil
+}
+
 // StreamEventsForProfile preserves the full checked destination on opaque state.
 func (a *Adapter) StreamEventsForProfile(
 	ctx context.Context, req *anthropic.MessageNewParams, destination prompty.ProfileIdentity,
 ) iter.Seq2[*prompty.ResponseChunk, error] {
 	return func(yield func(*prompty.ResponseChunk, error) bool) {
-		if a.client == nil {
-			yield(nil, adapter.ErrNoClient)
+		if err := a.checkStream(req, destination); err != nil {
+			yield(nil, err)
 			return
 		}
-		if req == nil {
-			yield(nil, adapter.ErrNilExecution)
-			return
+
+		state := messageStreamState{
+			started:      false,
+			stopped:      false,
+			finish:       "",
+			stopSequence: "",
+			published:    0,
+			ids:          nil,
+			completed:    nil,
+			destination:  destination,
+			blocks:       make(map[int64]*messageStreamBlock),
+			usage:        make(map[string]json.RawMessage),
 		}
-		state := messageStreamState{started: false, stopped: false, finish: "", published: 0, ids: nil, completed: nil,
-			destination: destination,
-			blocks:      make(map[int64]*messageStreamBlock), usage: make(map[string]json.RawMessage),
-		}
-		stream := a.client.Messages.NewStreaming(ctx, *req, option.WithMaxRetries(0))
-		defer func() { _ = stream.Close() }()
-		for stream.Next() {
+		stream := a.client.Messages.NewStreaming(
+			ctx,
+			*req,
+			option.WithMaxRetries(0),
+			option.WithHeader("Anthropic-Version", messagesVersion),
+		)
+		closeStream := sync.OnceValue(stream.Close)
+		defer func() { _ = closeStream() }()
+		var finish *prompty.ResponseChunk
+		var pending pendingUsage
+		var protocolErr error
+		for ctx.Err() == nil && stream.Next() {
 			event := stream.Current()
 			captureErr := adapter.CaptureProviderChunk(
 				ctx,
@@ -61,20 +94,44 @@ func (a *Adapter) StreamEventsForProfile(
 					SchemaDigests:      nil,
 				},
 			)
-			chunk, err := state.accept(event)
-			if chunk != nil && !yield(chunk, nil) {
+			chunk, err := state.acceptWithEvidence(event)
+			if ctx.Err() != nil {
+				break
+			}
+			if chunk != nil && chunk.Kind == prompty.StreamFinish {
+				finish, chunk = chunk, nil
+			}
+			if !pending.publish(chunk, yield) {
 				return
 			}
-			if err = errors.Join(err, captureErr); err != nil {
-				yield(nil, err)
-				return
+			if protocolErr = errors.Join(err, captureErr); protocolErr != nil {
+				break
 			}
 		}
-		if err := stream.Err(); err != nil {
-			yield(nil, adapter.SafeProviderError(ctx, err))
-		} else if !state.stopped {
-			yield(nil, prompty.ErrStreamProtocol)
+		terminalErr := errors.Join(stream.Err(), closeStream())
+		if pending.flush(yield) {
+			publishTerminal(ctx, protocolErr, terminalErr, finish, yield)
 		}
+	}
+}
+
+func publishTerminal(
+	ctx context.Context,
+	protocolErr, streamErr error,
+	finish *prompty.ResponseChunk,
+	yield func(*prompty.ResponseChunk, error) bool,
+) {
+	switch {
+	case ctx.Err() != nil:
+		yield(nil, ctx.Err())
+	case protocolErr != nil:
+		yield(nil, protocolErr)
+	case streamErr != nil:
+		yield(nil, adapter.SafeProviderError(ctx, streamErr))
+	case finish == nil:
+		yield(nil, prompty.ErrStreamProtocol)
+	default:
+		yield(finish, nil)
 	}
 }
 
@@ -89,15 +146,16 @@ type messageStreamBlock struct {
 }
 
 type messageStreamState struct {
-	destination prompty.ProfileIdentity
-	blocks      map[int64]*messageStreamBlock
-	usage       map[string]json.RawMessage
-	started     bool
-	stopped     bool
-	finish      string
-	published   int64
-	ids         map[string]string
-	completed   map[string]bool
+	destination  prompty.ProfileIdentity
+	blocks       map[int64]*messageStreamBlock
+	usage        map[string]json.RawMessage
+	started      bool
+	stopped      bool
+	finish       string
+	stopSequence string
+	published    int64
+	ids          map[string]string
+	completed    map[string]bool
 }
 
 //nolint:funlen,gocognit // Ordered provider protocol checks preserve capture, partial-result and terminal-state semantics.
@@ -111,9 +169,9 @@ func (s *messageStreamState) accept(event anthropic.MessageStreamEventUnion) (*p
 	if event.Type == "ping" {
 		return nil, nil //nolint:nilnil // No mapped value or emitted frame is a successful absence, not an operation failure.
 	}
-	if event.Type == "message_start" {
+	if event.Type == wireMessageStart {
 		if s.started || len(event.Message.Content) != 0 || event.Message.ID == "" ||
-			event.Message.Role != "assistant" || event.Message.Type != "message" {
+			event.Message.Role != wireAssistant || event.Message.Type != wireMessage {
 			return nil, prompty.ErrStreamProtocol
 		}
 		s.started = true
@@ -168,7 +226,7 @@ func (s *messageStreamState) accept(event anthropic.MessageStreamEventUnion) (*p
 			return s.publishHostedPrefix(chunk)
 		}
 		return s.delta(event, block)
-	case "message_delta":
+	case wireMessageDelta:
 		for _, block := range s.blocks {
 			if !block.closed {
 				return nil, prompty.ErrStreamProtocol
@@ -179,6 +237,7 @@ func (s *messageStreamState) accept(event anthropic.MessageStreamEventUnion) (*p
 				return nil, prompty.ErrStreamProtocol
 			}
 			s.finish = string(event.Delta.StopReason)
+			s.stopSequence = event.Delta.StopSequence
 		}
 		usage, err := s.mergeUsage(event.Usage.RawJSON())
 		return &prompty.ResponseChunk{
@@ -301,6 +360,9 @@ func (s *messageStreamState) delta(
 	event anthropic.MessageStreamEventUnion, block *messageStreamBlock,
 ) (*prompty.ResponseChunk, error) {
 	d := event.Delta
+	if block.kind == wireThinking && block.signature != "" {
+		return nil, prompty.ErrStreamProtocol
+	}
 	switch {
 	case block.kind == wireText && d.Type == "text_delta":
 		block.text.WriteString(d.Text)
@@ -334,7 +396,10 @@ func (s *messageStreamState) delta(
 		block.thinking += d.Thinking
 		return nil, nil //nolint:nilnil // No mapped value or emitted frame is a successful absence, not an operation failure.
 	case block.kind == wireThinking && d.Type == "signature_delta":
-		block.signature += d.Signature
+		if strings.TrimSpace(d.Signature) == "" {
+			return nil, prompty.ErrStreamProtocol
+		}
+		block.signature = d.Signature
 		return nil, nil //nolint:nilnil // No mapped value or emitted frame is a successful absence, not an operation failure.
 	default:
 		return nil, adapter.ErrUnsupportedContentType
@@ -375,7 +440,7 @@ func (s *messageStreamState) closeBlock(index int64, block *messageStreamBlock) 
 		}
 		chunk := blockChunk(index, part)
 		chunk.ProviderState = []prompty.PartState{state}
-		block.privateSource = state.Envelope.Payload
+		block.privateSource = bytes.Clone(state.Envelope.Payload)
 		if json.Unmarshal(state.Envelope.Payload, &block.source) != nil {
 			return nil, prompty.ErrProviderState
 		}
@@ -431,6 +496,11 @@ func (s *messageStreamState) mergeUsage(raw string) (prompty.Usage, error) {
 		if json.Unmarshal([]byte(raw), &update) != nil {
 			return prompty.Usage{}, prompty.ErrUsage
 		}
+		if raw, exists := update[outputDetails]; exists {
+			if _, present, err := reasoningSource(raw); !present && err == nil {
+				delete(update, outputDetails)
+			}
+		}
 		maps.Copy(s.usage, update)
 	}
 	data, err := json.Marshal(s.usage)
@@ -447,7 +517,7 @@ func (s *messageStreamState) mergeUsage(raw string) (prompty.Usage, error) {
 // CaptureCoverage promises SDK semantic events, not HTTP/SSE wire bytes.
 func (*Adapter) CaptureCoverage(mode prompty.StreamMode) prompty.CaptureCoverage {
 	var coverage prompty.CaptureCoverage
-	coverage.SDKBuild = adapter.DependencyBuildIdentity("github.com/anthropics/anthropic-sdk-go")
+	coverage.SDKBuild = adapter.DependencyBuildIdentity("github.com/anthropics/anthropic-sdk-go/v2")
 	if mode == prompty.StreamNative {
 		coverage.Stages = make(map[prompty.CaptureStage]prompty.CaptureAccuracy)
 		coverage.Stages[prompty.CaptureProviderChunk] = prompty.CaptureSemantic
@@ -456,3 +526,87 @@ func (*Adapter) CaptureCoverage(mode prompty.StreamMode) prompty.CaptureCoverage
 }
 
 var _ adapter.StreamerAdapter[*anthropic.MessageNewParams] = (*Adapter)(nil)
+
+// Counter evidence is independent of the terminal discriminator. Never
+// consume an ambiguous object or admit content from the rejected event.
+func (s *messageStreamState) failedEventUsage(event anthropic.MessageStreamEventUnion) *prompty.ResponseChunk {
+	if s.stopped || !uniqueSyntheticJSON([]byte(event.RawJSON())) {
+		return nil
+	}
+	fields, err := nativeSourceObject([]byte(event.RawJSON()))
+	if err != nil || !sourceEnum(fields, wireType, event.Type) {
+		return nil
+	}
+	switch {
+	case !s.started && event.Type == wireMessageStart:
+		fields, err = nativeSourceObject(fields[wireMessage])
+		if err != nil {
+			return nil
+		}
+	case s.started && event.Type == wireMessageDelta:
+	default:
+		return nil
+	}
+	counters, err := nativeSourceObject(fields["usage"])
+	if err != nil {
+		return nil
+	}
+	for _, key := range observedCounterKeys() {
+		if _, ok := sourceIndex(counters, key); ok {
+			s.usage[key] = counters[key]
+		}
+	}
+	if raw, ok := counters[outputDetails]; ok {
+		if _, present, reasonErr := reasoningSource(raw); reasonErr == nil && present {
+			s.usage[outputDetails] = raw
+		}
+	}
+	usage, _ := s.mergeUsage("")
+	if len(usage.Known) == 0 {
+		return nil
+	}
+	chunk := new(prompty.ResponseChunk)
+	chunk.Kind, chunk.Usage = prompty.StreamUsage, usage
+	return chunk
+}
+
+func (s *messageStreamState) acceptWithEvidence(
+	event anthropic.MessageStreamEventUnion,
+) (*prompty.ResponseChunk, error) {
+	chunk, err := s.accept(event)
+	if err != nil && chunk == nil {
+		chunk = s.failedEventUsage(event)
+	}
+	return chunk, err
+}
+
+// The stream accumulator merges sparse snapshots and cannot retract an
+// earlier Known counter. Publish independent counters immediately, then
+// publish the derived sums and reasoning subset against the final values.
+type pendingUsage struct {
+	last prompty.Usage
+}
+
+func (p *pendingUsage) publish(chunk *prompty.ResponseChunk, yield func(*prompty.ResponseChunk, error) bool) bool {
+	if chunk == nil {
+		return true
+	}
+	if chunk.Kind == prompty.StreamStart || chunk.Kind == prompty.StreamUsage {
+		usage := &chunk.Usage
+		p.last = *usage
+		usage.Known = slices.DeleteFunc(slices.Clone(usage.Known), func(c prompty.UsageCounter) bool {
+			return c == prompty.UsageTotal || c == prompty.UsagePrompt || c == prompty.UsageReasoning
+		})
+		usage.PromptTokens, usage.TotalTokens, usage.CompletionTokensReasoning = 0, 0, 0
+	}
+	return yield(chunk, nil)
+}
+
+func (p *pendingUsage) flush(yield func(*prompty.ResponseChunk, error) bool) bool {
+	if len(p.last.Known) == 0 {
+		return true
+	}
+	chunk := new(prompty.ResponseChunk)
+	chunk.Kind, chunk.Usage = prompty.StreamUsage, p.last
+	return yield(chunk, nil)
+}

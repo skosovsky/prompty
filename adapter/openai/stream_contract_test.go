@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
+	"github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
 	"github.com/stretchr/testify/require"
 
 	"github.com/skosovsky/prompty"
@@ -26,7 +26,7 @@ func TestNativeInterleavedToolDeltasPreserveIdentity(t *testing.T) {
 func nativeInterleavedToolConformance(t *testing.T, model string) {
 	t.Helper()
 	// Arrange: two calls to the same function, identity present only initially.
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		for _, data := range []string{
 			`{"choices":[{"index":0,"delta":{"role":"assistant"}}]}`,
@@ -40,7 +40,11 @@ func nativeInterleavedToolConformance(t *testing.T, model string) {
 		}
 	}))
 	defer server.Close()
-	sdk := openai.NewClient(option.WithBaseURL(server.URL), option.WithAPIKey("fixture"))
+	sdk := openai.NewClient(
+		option.WithHTTPClient(server.Client()),
+		option.WithBaseURL(server.URL),
+		option.WithAPIKey("fixture"),
+	)
 	profile := prompty.CapabilityProfile{
 		Identity: prompty.ProfileIdentity{
 			Provider: "openai",
@@ -97,7 +101,7 @@ func nativeParallelToolConformance(t *testing.T, model string) {
 	t.Helper()
 	// Arrange: both requests use index zero and the same provider ID, but different functions/args.
 	var requests atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		n := requests.Add(1)
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = fmt.Fprintf(
@@ -113,7 +117,11 @@ func nativeParallelToolConformance(t *testing.T, model string) {
 		_, _ = fmt.Fprint(w, "data: "+`{"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}`+"\n\n")
 	}))
 	defer server.Close()
-	sdk := openai.NewClient(option.WithBaseURL(server.URL), option.WithAPIKey("fixture"))
+	sdk := openai.NewClient(
+		option.WithHTTPClient(server.Client()),
+		option.WithBaseURL(server.URL),
+		option.WithAPIKey("fixture"),
+	)
 	var profile prompty.CapabilityProfile
 	profile.Identity = prompty.ProfileIdentity{Provider: "openai", Endpoint: server.URL, Model: model}
 	profile.Provenance = "parallel actual SDK SSE fixture"

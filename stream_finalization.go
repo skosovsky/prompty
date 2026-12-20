@@ -83,6 +83,14 @@ func finalizeStreamPart(result *Response, identity *StreamIdentity, update Strea
 		return err
 	}
 
+	// One fragment keeps its index. Without associations there is nothing
+	// to remap. Only the detached frame candidate can see this replacement.
+	if len(fragments) == 1 && len(result.ProviderState) == 0 && len(result.Annotations) == 0 &&
+		update.ProviderState == nil && len(update.Annotations) == 0 {
+		result.Content[first] = cloneContentPart(update.Content)
+		return nil
+	}
+
 	parts, ids, association, target := foldFinalizedPart(
 		result.Content,
 		identity.PartIDs,

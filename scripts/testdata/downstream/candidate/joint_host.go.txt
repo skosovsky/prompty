@@ -1,0 +1,11 @@
+package consumer
+
+import (
+	"errors"
+	"github.com/skosovsky/flowy"
+)
+
+// Exercise the workflow directly. The host adds no causes.
+var runReport = report
+
+func hasSaveFailure(err error) bool { return errors.Is(err, flowy.ErrCheckpointerRequired) }

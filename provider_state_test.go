@@ -158,3 +158,35 @@ func TestStructuredErrorScratchpadPreservesState(t *testing.T) {
 	require.Equal(t, response.ProviderState, validation.RawAssistantMessage.ProviderState)
 	require.Equal(t, response.Annotations, validation.RawAssistantMessage.Annotations)
 }
+
+func TestWireRejectsLossyDestination(t *testing.T) {
+	t.Parallel()
+	policy := WirePolicy{State: StatePreserve}
+	for _, kind := range []string{"capability", "output", "input", "nested"} {
+		e := SimplePrompt("fixture")
+		media := MediaPart{MediaType: "image", MIMEType: "image/\xff", Data: []byte("fixture")}
+		switch kind {
+		case "capability":
+			e.Requirements.Capabilities = []string{"cap\xff"}
+		case "output":
+			e.Requirements.OutputMIME = []string{media.MIMEType}
+		case "input":
+			e.Messages[0].Content = []ContentPart{media}
+		case "nested":
+			e.Messages[0].Content = []ContentPart{
+				ToolResultPart{ToolCallID: "one", Name: "lookup", Content: []ContentPart{media}},
+			}
+		}
+
+		_, err := MarshalExecution(e, policy)
+
+		require.ErrorIs(t, err, ErrWireFormat, kind)
+	}
+
+	row := stateFixture()
+	row.ProviderState[0].Envelope.Scope.Provider = "fixture\xff"
+
+	_, err := MarshalResponse(row, policy)
+
+	require.ErrorIs(t, err, ErrProviderState)
+}

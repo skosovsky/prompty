@@ -274,7 +274,7 @@ func blockedCachePolicies(combinations [][]string, active []string, selected []s
 }
 
 func cacheCombinationFeatures(desc RuntimeDescriptor, exec *prompty.PromptExecution, mode prompty.StreamMode) []string {
-	features := requiredCapabilities(exec, mode)
+	features := mappedRequirements(desc, exec, mode, new(prompty.ExecutionDiagnostics))
 	settings, _ := prompty.ProviderSettingsMap(exec.ModelOptions) // Already checked by Preflight.
 	for key := range settings {
 		if slices.Contains(desc.ReasoningSettings, key) {

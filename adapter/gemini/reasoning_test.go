@@ -18,21 +18,21 @@ func TestThinkingDynamicBudgetAndLevelAreSeparateModes(t *testing.T) {
 		ProviderSettings: prompty.JSONDocument(`{"thinking":true,"thinking_budget":-1}`),
 	}
 	// Act.
-	dynamic, err := New().Translate(exec)
+	dynamic, err := New(WithModel("fixture")).Translate(exec)
 	// Assert.
 	require.NoError(t, err)
 	require.Equal(t, int32(-1), *dynamic.Config.ThinkingConfig.ThinkingBudget)
 	require.True(t, dynamic.Config.ThinkingConfig.IncludeThoughts)
 	// Arrange/Act.
 	exec.ModelOptions.ProviderSettings = prompty.JSONDocument(`{"thinking_level":"high","thinking":true}`)
-	level, err := New().Translate(exec)
+	level, err := New(WithModel("fixture")).Translate(exec)
 	// Assert.
 	require.NoError(t, err)
 	require.Equal(t, genai.ThinkingLevelHigh, level.Config.ThinkingConfig.ThinkingLevel)
 	require.Nil(t, level.Config.ThinkingConfig.ThinkingBudget)
 	// Arrange/Act.
 	exec.ModelOptions.ProviderSettings = prompty.JSONDocument(`{"thinking_level":"high","thinking_budget":-1}`)
-	_, err = New().Translate(exec)
+	_, err = New(WithModel("fixture")).Translate(exec)
 	// Assert.
 	require.ErrorIs(t, err, adapter.ErrInvalidProviderSettings)
 }

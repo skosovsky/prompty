@@ -8,8 +8,8 @@ import (
 	"log"
 	"os"
 
-	openaisdk "github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
+	openaisdk "github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
 
 	"github.com/skosovsky/prompty"
 	"github.com/skosovsky/prompty/adapter"
@@ -58,14 +58,7 @@ func main() {
 			openaiadapter.WithProfiles(endpoint),
 		),
 	)
-	response, err := client.Execute(ctx, execution)
-	if err != nil {
-		log.Fatal(err)
-	}
-	if response.Outcome != prompty.OutcomeCompleted {
-		log.Fatal("provider did not complete")
-	}
-	text, err := response.StrictText()
+	text, err := prompty.ExecuteAsText(ctx, client, execution)
 	if err != nil {
 		log.Fatal(err)
 	}

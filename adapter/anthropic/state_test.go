@@ -10,15 +10,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/anthropics/anthropic-sdk-go"
-	"github.com/anthropics/anthropic-sdk-go/option"
+	"github.com/anthropics/anthropic-sdk-go/v2"
+	"github.com/anthropics/anthropic-sdk-go/v2/option"
 	"github.com/stretchr/testify/require"
 
 	"github.com/skosovsky/prompty"
 	"github.com/skosovsky/prompty/adapter"
 )
 
-const orderedThinkingFixture = `{"content":[{"type":"text","text":"first"},` +
+const orderedThinkingFixture = `{"id":"fixture","role":"assistant","type":"message","content":[{"type":"text","text":"first"},` +
 	`{"type":"thinking","thinking":"exposed summary","signature":"opaque-signature=="},` +
 	`{"type":"text","text":"middle","citations":[{"type":"char_location","cited_text":"source",` +
 	`"document_index":0,"document_title":"Doc","start_char_index":0,"end_char_index":6,"future":true}]},` +
@@ -195,8 +195,10 @@ func TestThinkingLoggingOmitsOpaqueContinuationAndCannotBeReused(t *testing.T) {
 	// Arrange.
 	var raw anthropic.Message
 	require.NoError(t, raw.UnmarshalJSON([]byte(orderedThinkingFixture)))
-	a := New()
-	response, err := a.ParseResponse(&raw)
+	a := New(WithModel("fixture"))
+	_, unboundErr := a.ParseResponse(&raw)
+	require.ErrorIs(t, unboundErr, prompty.ErrProviderState)
+	response, err := a.ParseResponseForProfile(&raw, a.destinationIdentity(prompty.SimplePrompt("fixture")))
 	require.NoError(t, err)
 	// Act.
 	wire, err := prompty.LoggingResponse(response)
@@ -232,7 +234,14 @@ func TestMalformedThinkingResponseFailsClosed(t *testing.T) {
 	} {
 		// Arrange.
 		var raw anthropic.Message
-		require.NoError(t, raw.UnmarshalJSON([]byte(`{"content":[`+block+`],"stop_reason":"end_turn"}`)))
+		require.NoError(
+			t,
+			raw.UnmarshalJSON(
+				[]byte(
+					`{"id":"fixture","role":"assistant","type":"message","content":[`+block+`],"stop_reason":"end_turn"}`,
+				),
+			),
+		)
 		// Act.
 		_, err := New().ParseResponse(&raw)
 		// Assert.

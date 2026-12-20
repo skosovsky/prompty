@@ -107,7 +107,11 @@ InputMIME gates also apply inside results. IsError=true has no independent nativ
 flag and is rejected rather than dropped or wrapped. Audio/video/cache/state
 decorations remain unsupported; local SDK fixtures cover implemented shapes.
 
-Hosted stateless assistant history now retains a scoped native output-order manifest.
+Every stateless Responses assistant turn requires the scoped
+`openai.responses.output_order.v2` manifest. The adapter binds the account,
+response ID, profile, output schema digest and ordered associations.
+Only the completed final answer supplies text. Commentary is private history.
+See [migration](../../docs/migration.md#response-history-cutover).
 Keep Content, Annotations, MessageAnnotations and required ProviderState together
 via AssistantMessage and response wire. Original public message/search items replay
 with citations, result presence and exact JSON; private reasoning/function items
@@ -130,16 +134,19 @@ execution and requires an explicit Store pointer. Previous selects a scoped
 completed handle; new instructions are sent explicitly, including an empty value
 when absent, rather than locally inheriting old settings.
 
-EncodeRemoteResponseHandle/DecodeRemoteResponseHandle persist only binding,
-identity, observed status, storage/background selection, selected hosted kinds and
-original schema digest. Get requests exposed sources/results for those kinds;
+EncodeRemoteResponseHandle/DecodeRemoteResponseHandle persist the wire format,
+account binding, profile identity, provider ID, observed status, storage and
+background settings, hosted tools, original output schema digest, tool schema
+digests, forced tool, call IDs and names, and the provider state requirement.
+Get and offline migration check the call bindings of a completed handle. Get requests exposed sources/results for those kinds;
 new Create never inherits them.
 Host owns account credentials, access, persistence and when to Get/Cancel. Cancel
 can race completion and does not roll back effects. Unknown acceptance preserves
 available identity for reconciliation, never blindly resubmits. SDK retries are
-disabled. The operation-local body observer limits responses to 16 MiB before SDK
-decoding and closes the original body; truncated/unavailable source is not complete
-semantic capture. Auth/redirect policy remains on the injected client.
+disabled. The SDK reads and closes the body. The observer records HTTP
+status only. The 16 MiB check on public RawJSON runs after SDK decoding and
+cannot bound network bytes or SDK memory. Truncated or unavailable source
+cannot establish complete semantic capture. Auth/redirect policy remains on the injected client.
 
 Structured output reuses schema fidelity and original validation. Get/Cancel of a
 structured handle requires the same original OutputSchema; missing/mismatching
@@ -185,7 +192,7 @@ and [file inputs](https://developers.openai.com/api/docs/guides/file-inputs).
 Current implementation checkpoint supports ordered text/media inputs, text output,
 native output schemas, hosted search and explicit remote lifecycle/continuation.
 Reasoning output now preserves one ordered summary part and a required opaque
-original-JSON envelope for each encrypted item. Keep content and ProviderState
+original-JSON envelope for each encrypted item. Keep content, MessageAnnotations and ProviderState
 together when restoring assistant history; stateless continuation checks their
 binding and sends original native items, not a summary reconstruction. Missing
 encrypted state marks ContinuationUnavailable. Explicit CapabilityProviderState
@@ -247,7 +254,17 @@ go get github.com/skosovsky/prompty/adapter/openai
 ## Configuration
 
 - **API key:** set `OPENAI_API_KEY` or configure the SDK client with `option.WithAPIKey(key)` and inject its pointer through `WithClient`. Checked `adapter.NewClient` performs preflight, translation, SDK execution and parsing. Direct SDK primitives remain available without checked guarantees.
-- **Default model:** `New()` uses `gpt-4o`. Override with `WithModel(shared.ChatModel(...))`. You can also set the model per execution via `exec.ModelOptions.Model`.
+For a non-streaming Responses result with a retained ID and an invalid
+model, reconcile the unknown status through Get using the original binding.
+CreateStream rejects invalid framing and malformed field types before
+observing an ID. If the ID is independently verified but the model is
+missing, ambiguous or foreign, a first observation can retain that ID with
+unknown status. A later rejected model cannot advance the previous status.
+Use Get only with an established ID.
+Previous requires a verified completed handle, including after persistence.
+Do not resubmit automatically when acceptance is unknown.
+
+- **Model selection** requires `WithModel(id)` or a nonempty `ModelOptions.Model` on the request. The request wins. Missing or whitespace IDs fail before dispatch. Bind the exact provider, endpoint and model. See [migration and operator checks](../../docs/migration.md#explicit-model-selection).
 - **HTTP client:** configured on the OpenAI client you create, not on the adapter.
 
 ## Implemented mappings
@@ -263,8 +280,14 @@ These mappings are not provider-wide/model-wide capability claims. Bind caller-o
 - **Output/state:** strict/lowering schema diagnostics and original validation, refusal and full citation annotations. MaxTokens maps to max_completion_tokens; reasoning effort requires an effective profile options schema and never silently removes temperature.
 - **Capture:** optional sync/native SDK JSON hooks plus canonical stages. Required HTTP bytes/physical attempts fail preflight because those boundaries are not instrumented. SDK response ID is not HTTP request ID.
 - **Cache control:** checked execution reports block markers as unsupported and implicit-prefix knowledge from the effective caller-owned profile; it never fabricates a hit or request field. Raw Translate rejects required unmapped intent. See the [current migration guide](../../docs/migration.md).
-- **Helpers:** With NewClient+Execute use `resp.StrictText()`. With direct Translate/Execute/ParseResponse use `prompty.StrictTextFromParts(resp.Content)`.
+- **Helpers:** Use `prompty.ExecuteAsText(ctx, client, exec)` for completed plain text. For direct responses check the call error, `prompty.ValidateResponseMetadata(resp)` and `resp.Outcome == prompty.OutcomeCompleted` before extracting text.
 
 See [pkg.go.dev](https://pkg.go.dev/github.com/skosovsky/prompty/adapter/openai) for the full API.
 
 The [unified capability matrix](../../docs/provider-capability-matrix.md) records pinned SDKs, operation/backend limits, checked/raw guarantees and linked offline evidence. The [clear-break migration](../../docs/migration.md) covers accepted tasks38–43.
+
+Use the successful terminal Responses snapshot for AssistantMessage.
+Running snapshots from Status and RemoteResult are for observation only.
+Each response ID can occur once in a request, counting Previous and local
+history together. A failed verification of a completed handle during Get
+returns an unconfirmed binding without mutating the supplied handle.

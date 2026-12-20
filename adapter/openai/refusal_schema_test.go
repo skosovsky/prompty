@@ -8,8 +8,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
+	"github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
 	"github.com/stretchr/testify/require"
 
 	"github.com/skosovsky/prompty"
@@ -32,7 +32,7 @@ func nativeOutcomeSchemaConformance(t *testing.T, delta, finish string, outcome 
 	t.Helper()
 	// Arrange: valid JSON content does not make a refused output successful.
 	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		calls.Add(1)
 		w.Header().Set("Content-Type", "text/event-stream")
 		for _, data := range []string{
@@ -45,7 +45,11 @@ func nativeOutcomeSchemaConformance(t *testing.T, delta, finish string, outcome 
 		}
 	}))
 	defer server.Close()
-	sdk := openai.NewClient(option.WithBaseURL(server.URL), option.WithAPIKey("fixture"))
+	sdk := openai.NewClient(
+		option.WithHTTPClient(server.Client()),
+		option.WithBaseURL(server.URL),
+		option.WithAPIKey("fixture"),
+	)
 	profile := prompty.CapabilityProfile{
 		Identity:   prompty.ProfileIdentity{Provider: "openai", Endpoint: server.URL, Model: "fixture"},
 		Provenance: "local refusal fixture, not model capability evidence",

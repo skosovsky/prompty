@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
+	"unicode/utf8"
 
-	"github.com/anthropics/anthropic-sdk-go"
+	"github.com/anthropics/anthropic-sdk-go/v2"
 
 	"github.com/skosovsky/prompty"
 )
@@ -35,11 +37,11 @@ func decodeThinking(payload []byte) (thinkingPayload, error) {
 	switch block.Type {
 	case wireThinking:
 		if len(fields) != 3 || !fields[wireThinking] || !fields[wireSignature] ||
-			block.Thinking == nil || block.Signature == nil || *block.Signature == "" {
+			block.Thinking == nil || block.Signature == nil || strings.TrimSpace(*block.Signature) == "" {
 			return block, prompty.ErrProviderState
 		}
 	case wireRedactedThinking:
-		if len(fields) != 2 || !fields["data"] || block.Data == nil || *block.Data == "" {
+		if len(fields) != 2 || !fields[wireData] || block.Data == nil || strings.TrimSpace(*block.Data) == "" {
 			return block, prompty.ErrProviderState
 		}
 	default:
@@ -51,7 +53,7 @@ func decodeThinking(payload []byte) (thinkingPayload, error) {
 // A struct decoder alone accepts case aliases, duplicate keys and null fields
 // from the other variant. None may be silently dropped by SDK reconstruction.
 func thinkingFields(payload []byte) (map[string]bool, error) {
-	if !json.Valid(payload) {
+	if !uniqueSyntheticJSON(payload) {
 		return nil, prompty.ErrProviderState
 	}
 	decoder := json.NewDecoder(bytes.NewReader(payload))
@@ -70,7 +72,7 @@ func thinkingFields(payload []byte) (map[string]bool, error) {
 			return nil, prompty.ErrProviderState
 		}
 		switch key {
-		case wireType, wireThinking, wireSignature, "data":
+		case wireType, wireThinking, wireSignature, wireData:
 		default:
 			return nil, prompty.ErrProviderState
 		}
@@ -90,6 +92,9 @@ func thinkingState(
 ) (prompty.PartState, prompty.ReasoningPart, error) {
 	payload := []byte(block.RawJSON())
 	if len(payload) == 0 {
+		if !utf8.ValidString(block.Thinking) || !utf8.ValidString(block.Signature) || !utf8.ValidString(block.Data) {
+			return prompty.PartState{}, prompty.ReasoningPart{}, prompty.ErrProviderState
+		}
 		value := thinkingPayload{Thinking: nil, Signature: nil, Data: nil, Type: block.Type}
 		if block.Type == wireThinking {
 			value.Thinking, value.Signature = &block.Thinking, &block.Signature
@@ -221,7 +226,7 @@ func (a *Adapter) assistantMessageWithState(message prompty.ChatMessage) (anthro
 		if err != nil {
 			return anthropic.MessageParam{}, err
 		}
-		blocks = append(blocks, converted.Content...)
+		blocks = append(blocks, converted.OfAssistant.Content...)
 	}
 	return anthropic.NewAssistantMessage(blocks...), nil
 }

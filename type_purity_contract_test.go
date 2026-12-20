@@ -1,20 +1,12 @@
 package prompty
 
 import (
-	"encoding/json"
 	"reflect"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-func TestTypePurity_ToolInvokerReturnsJSONRawMessage(t *testing.T) {
-	t.Parallel()
-	method, ok := reflect.TypeFor[ToolInvoker]().MethodByName("InvokeTool")
-	require.True(t, ok)
-	require.Equal(t, reflect.TypeFor[json.RawMessage](), method.Type.Out(0))
-}
 
 func TestTypePurity_RegistryPlanUsesRegistryPlanInput(t *testing.T) {
 	t.Parallel()

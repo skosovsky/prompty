@@ -1,5 +1,7 @@
 # prompty
 
+Before upgrading from v0.17.3, read the [v0.18.0 migration notice](docs/releases/v0.18.0/NOTICE.md) for breaking changes, data recovery and rollback limits.
+
 [![Go Reference](https://pkg.go.dev/badge/github.com/skosovsky/prompty.svg)](https://pkg.go.dev/github.com/skosovsky/prompty)
 
 **TL;DR** — prompty is a library for prompt management, templating, and unified interaction with LLMs in Go. It supports loading prompts from files, Git, or HTTP and works with multiple backends (OpenAI, Anthropic, Gemini, Ollama) without locking you to a single vendor.
@@ -21,7 +23,7 @@ The project is split into multiple Go modules. Install only what you need:
 
 `fileregistry` and `embedregistry` are part of the core module (`github.com/skosovsky/prompty`).
 
-Full caller-owned dispatch and pure batch admission are documented in [Host tool dispatch](docs/host-tool-dispatch.md), with an [optional executable recipe](examples/host_dispatch/README.md).
+Full caller-owned dispatch and pure batch admission are documented in [Host tool dispatch](docs/host-tool-dispatch.md), with the [toolsy bridge](integration/toolsy/README.md) and an [optional executable recipe](examples/host_dispatch/README.md).
 
 Tool scope, cancellation, partial results and the breaking handler/wire API are documented in [Tool execution contract](docs/tool-execution-contract.md).
 
@@ -31,7 +33,7 @@ Deterministic context budgeting, protected turns/exchanges and the breaking exte
 
 Start with your own input type, a template and the checked adapter client. No generated package or manifest is required. The [complete example](examples/basic_chat/direct/main.go) is tested with a local SDK HTTP fixture; running it against a provider requires your key and chosen model.
 
-Requires Go 1.27.1 or newer.
+Requires Go 1.27.5 or newer.
 
 ```bash
 OPENAI_MODEL=<host-selected-model> OPENAI_API_KEY=<key> go run ./examples/basic_chat/direct
@@ -48,8 +50,8 @@ import (
 	"log"
 	"os"
 
-	openaisdk "github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
+	openaisdk "github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
 
 	"github.com/skosovsky/prompty"
 	"github.com/skosovsky/prompty/adapter"
@@ -98,14 +100,7 @@ func main() {
 			openaiadapter.WithProfiles(endpoint),
 		),
 	)
-	response, err := client.Execute(ctx, execution)
-	if err != nil {
-		log.Fatal(err)
-	}
-	if response.Outcome != prompty.OutcomeCompleted {
-		log.Fatal("provider did not complete")
-	}
-	text, err := response.StrictText()
+	text, err := prompty.ExecuteAsText(ctx, client, execution)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -114,6 +109,25 @@ func main() {
 ```
 
 Use `prompty.SimpleChat(...)`, templates or your own `PromptExecution` builder when that fits your application. If an execution requests tools, constrained output, media, native streaming or another required guarantee, supply caller-verified endpoint/model profiles with `WithProfiles`; unknown required support fails before dispatch. Profile configuration must match the injected SDK transport and is not a model support catalog.
+
+### Completed text and application types
+
+For a single message use `prompty.GenerateText(ctx, client, question)`.
+For a template, call `plan.ExecuteAsText(ctx, client)`. Check the error before
+sending text to a user. Refusal, truncation, pauses and tool calls return an
+empty string and a `*prompty.OutcomeError`. For partial content use
+`client.Execute` and inspect the response. `StrictText` checks the parts alone.
+After a successful direct call, `response.CompletedText()` applies the same
+delivery check as the text helpers. For streams, first exhaust Events without
+error and require `StreamCompleted`.
+
+Synchronous helpers take `prompty.SyncInvoker`, which only needs `Execute`.
+Streaming and `prompty.Chain` use the full `prompty.Invoker`.
+For a typed result, pass your own DTO to
+`prompty.GenerateStructured[Invoice](ctx, client, question)`. Use
+`prompty.NewRenderPlanFromStruct(tpl, input)` for a single input DTO or
+compose a `PlanInput` for multiple sources. The [runnable examples](invoice_example_test.go)
+show how to distinguish refusal, malformed JSON, a schema mismatch and success.
 
 ### Optional manifest/codegen workflow
 
@@ -149,7 +163,7 @@ Optional manifest pipeline: **generated recipe** → **checkpoint/restore** → 
 - **Template functions**: `truncate_chars`, `truncate_tokens`, `render_tools_as_xml` / `render_tools_as_json` for tool injection.
 - **Registries**: load manifests from filesystem (`fileregistry`), embed (`embedregistry`), or remote HTTP/Git (`remoteregistry`). Remote cache is explicit via `remoteregistry.WithCache(...)` (unlimited entries) or `remoteregistry.WithCacheLimit(base, ttl, maxEntries)` (positive FIFO entry limit). Expired entries are cleaned on material lookup/publication; idle caches have no cleanup worker. See [retention contract](docs/performance-memory-retention.md).
 - **Adapters**: map `PromptExecution` to provider request types (OpenAI, Anthropic, Gemini, Ollama); return ordered content, usage presence, outcome, annotations, scoped continuation state and checked diagnostics. `Annotations` has explicit content-part associations; `MessageAnnotations` carries whole-message metadata without invented part indices. Stream message metadata is an ordered update sequence, including late updates after finish, not independent merged snapshots. Both survive history/wire and remain subject to host redaction. Tool result is multimodal: `ToolResultPart.Content` is `[]ContentPart` (text and/or images). Adapters that do not support media in tool results return `ErrUnsupportedContentType` when `MediaPart` is present in `ToolResultPart.Content`.
-- **Exchange fidelity**: exact Gemini arguments/IDs across observed IO and SDK serialization; Ollama thinking preserved in continuation. ID-less checked history requires confirmed name correlation, and unsupported error-result/interleaving shapes fail explicitly. See the [provider exchange contract](docs/provider-exchange-contract.md).
+- **Exchange fidelity**: Gemini preserves IDs and arguments as represented by the SDK. Rounded numbers cannot recover their original precision. Ollama thinking preserved in continuation. ID-less checked history requires confirmed name correlation, and unsupported error-result/interleaving shapes fail explicitly. See the [provider exchange contract](docs/provider-exchange-contract.md).
 - **Observability**: `PromptMetadata` (ID, version, description, tags, environment) on every execution.
 
 ## Registries
@@ -170,10 +184,10 @@ With `WithEnvironment(env)`, only `{name}.{env}.json|yaml|yml` are resolved (str
 | ------------------------------------------------ | --------------------------------- | ------------------------------------------------------------------------------------------ |
 | `github.com/skosovsky/prompty/adapter/openai`    | `*openai.ChatCompletionNewParams` | Tools, MIME-routed media (image/audio/file), tool calls                                    |
 | `github.com/skosovsky/prompty/adapter/anthropic` | `*anthropic.MessageNewParams`     | `image/*` and PDF media (base64 or URL), `text/plain` document blocks (base64), tool calls |
-| `github.com/skosovsky/prompty/adapter/gemini`    | `*gemini.Request`                 | Default model + overrides (`WithModel`, `ModelOptions.Model`); generic media URI/bytes     |
+| `github.com/skosovsky/prompty/adapter/gemini`    | `*gemini.Request`                 | Explicit selection (`WithModel`, `ModelOptions.Model`); generic media URI/bytes     |
 | `github.com/skosovsky/prompty/adapter/ollama`    | `*api.ChatRequest`                | Native Ollama tools                                                                        |
 
-Each adapter implements `Translate(exec) (Req, error)` where Req is the provider request type; `ParseResponse(raw)` returns `*prompty.Response`; use `resp.StrictText()` for fail-closed plain text. `PromptExecution.ModelOptions` carries typed model overrides such as `Model`, `Temperature`, `MaxTokens`, `TopP`, and `Stop`. **Tool result:** `ToolResultPart.Content` is `[]ContentPart` (multimodal). Adapters that do not support media in tool results return `adapter.ErrUnsupportedContentType` when `MediaPart` is present. **Media:** OpenAI and Gemini can map URL media natively for supported types; Anthropic supports URL inputs for `image/*` and `application/pdf`; Ollama requires resolved inline images. Where the target mapping requires inline image data, call `exec.ResolvedMedia(ctx, fetcher)` explicitly; resolving a URL does not implement an unsupported MIME, role or tool-result shape. Media downloading is an explicit caller-owned step; `mediafetch.DefaultFetcher` provides an injectable HTTPS/image fetcher, not arbitrary document resolution or a host egress policy.
+Each adapter implements `Translate(exec) (Req, error)` where Req is the provider request type; `ParseResponse(raw)` returns `*prompty.Response`; use `prompty.ExecuteAsText(ctx, client, exec)` for completed plain text. `PromptExecution.ModelOptions` carries typed model overrides such as `Model`, `Temperature`, `MaxTokens`, `TopP`, and `Stop`. **Tool result:** `ToolResultPart.Content` is `[]ContentPart` (multimodal). Adapters that do not support media in tool results return `adapter.ErrUnsupportedContentType` when `MediaPart` is present. **Media:** OpenAI and Gemini can map URL media natively for supported types; Anthropic supports URL inputs for `image/*` and `application/pdf`; Ollama requires resolved inline images. Where the target mapping requires inline image data, call `exec.ResolvedMedia(ctx, fetcher)` explicitly; resolving a URL does not implement an unsupported MIME, role or tool-result shape. Media downloading is an explicit caller-owned step; `mediafetch.DefaultFetcher` provides an injectable HTTPS/image fetcher, not arbitrary document resolution or a host egress policy.
 
 ## Provider settings
 
@@ -193,7 +207,7 @@ Supported `provider_settings` keys:
 
 - OpenAI Chat: `presence_penalty`, `frequency_penalty`, `seed`, `logprobs`, `top_logprobs`, `reasoning_effort`; separate Responses: `reasoning_effort`, `reasoning_summary`
 - Gemini: `stream_function_call_arguments` (Vertex native only), `top_k`, `presence_penalty`, `frequency_penalty`, `stop_sequences`, `thinking`, `thinking_budget`, `thinking_level`, `gemini_search_grounding`
-- Anthropic: `top_k`, `stop_sequences`, `thinking_mode`, `thinking_budget`, `thinking_visibility`, `reasoning_effort`
+- Anthropic: `stop_sequences`, `thinking_mode`, `thinking_budget`, `thinking_visibility`, `reasoning_effort`
 - Ollama: `top_k`, `seed`, `num_ctx`, `repeat_penalty`, `think` (top-level native thinking control)
 
 Provider settings validation is fail-closed: unknown keys or invalid values return `adapter.ErrInvalidProviderSettings` (no silent ignore).
@@ -229,7 +243,13 @@ Pipeline: **PromptCatalog.NewXRecipe(...)** → **recipe.Checkpoint()/restore** 
 
 Core contracts do not own model routing, retries, agent loops, storage, IAM or scheduling. Inject profiles, validators, SDK transports, media fetchers and optional capture ports. Profiles describe the effective provider/endpoint/model with provenance; an override cannot implement an absent native stream or state port.
 
-Output/tool definitions carry an optional `Dialect`, preserved by clone and execution wire. Empty selects `SchemaDialect2020`; set `SchemaDialect7` explicitly for a schema declaring that dialect. Checked preparation and structured/tool helpers reject incompatible declarations or unavailable validation before dispatch. The runtime validator port is not persisted; rebind it after restore when using explicit resources or application-specific validation. Schema validation precedes domain `Validate()` and is not replaced by successful Go decoding.
+Output/tool definitions carry an optional `Dialect`, preserved by clone and execution wire. Empty selects `SchemaDialect2020`; set `SchemaDialect7` explicitly for a schema declaring that dialect. Checked preparation and structured/tool helpers reject incompatible declarations or unavailable validation before dispatch. The runtime validator port is not persisted; rebind it after restore when using explicit resources or application-specific validation.
+
+If inspecting a returned validation error panics in Is or Unwrap, the structured helper returns the failure without a DTO. The adapter checks cancellation and state errors before handing a schema rejection to tracing. The first classification is final. Even a one-time panic stops the chain and Ready returns false. Cancellation during correction preparation also stops the chain. The error retains the cancellation cause and the original failure.
+
+For synchronous `ExecuteWithStructuredOutput[T]`, the original JSON document must pass schema validation before domain `Validate()` runs.
+
+With `StreamStructuredOutput[T]`, decoding and `Validate()` can run on a provisional item before the whole document is available. Keep both free of external effects. For example, `Validate()` can see an amount of 21 before the schema rejects it against a maximum of 15. Collect the items and act only after the iterator exhausts without error. A break confirms nothing. At completion, the parser input must match the final text byte for byte before whole-document schema validation. A mismatch yields `ErrStreamProtocol` and prevents continuation. See [structured stream identity](docs/provider-exchange-contract.md) and [host limits](docs/task45-performance.md#per-request-host-limits).
 
 Final source validation separates `ErrSchemaJSONDecode` (invalid/truncated/multiple documents) from `ErrSchemaMismatch` (valid JSON violating constraints). Invalid-document errors do not become repairable `ValidationError` or executor domain feedback. Incremental syntax remains `ErrStructuredStream`; provider refusal/incomplete remain outcome errors. See [current schema/data contract](docs/schema-data-contract.md).
 
@@ -401,28 +421,71 @@ Flat manifests keep `messages` + optional `layer_id` per message. Compose manife
 **Separation of concerns:** prompty focuses on the prompt domain and a **single** provider round-trip per call (`Execute`, `ExecuteWithStructuredOutput`, `GenerateStructured`). It does **not** implement retry loops, backoff, or transport-level timeouts inside the core.
 
 - **`GenerateStructured[T]`** runs one structured attempt (same as `NewExecution` + `ExecuteWithStructuredOutput[T]`). There is no `WithRetries` option: drive repetition from your own loop or middleware.
-- **`NewStructuredExecutor[T](invoker, exec)`** returns a closure `func(context.Context) (*T, error)` that keeps a **working copy** of `exec`. On `*ValidationError` or `*ToolCallError`, it appends the assistant turn and feedback/tool results to that copy, then returns the **original** error. The next call to the closure sees the updated history—useful for an outer orchestrator (see below) without baking policy into prompty.
+- **`NewStructuredExecutor[T](invoker, exec)`** returns a serial closure with
+  private history. A repairable validation failure prepares a correction.
+  The error type alone cannot tell the host whether another call is allowed.
+  Use `NewStructuredSteps` and `Ready` when controlling retries.
+
+### Inspect and correct a typed attempt
+
+Use `ExecuteWithStructuredOutput[Invoice]` for a single DTO. For application
+validation remove the capturing Invoker and the code rebuilding the assistant
+history. Keep one chain per request and consume one budget slot per Step.
+The following sketch leaves observation, validation and budgeting to the host.
+
+```go
+steps := prompty.NewStructuredSteps[Invoice](invoker, exec)
+out, response, err := steps.Step(ctx)
+if response != nil {
+    observe(response.Model, response.Usage.Known, response.Diagnostics)
+}
+if err != nil {
+    return nil, err
+}
+raw, err := json.Marshal(out)
+if err != nil {
+    return nil, err
+}
+if err := validateInvoice(ctx, raw); err != nil {
+    text, approved := approvedCorrection(err)
+    if !approved || !budgetRemaining() || prompty.StopsStructuredCorrection(err) {
+        return nil, err
+    }
+    if feedbackErr := steps.Feedback(text); feedbackErr != nil {
+        return nil, errors.Join(err, feedbackErr)
+    }
+    return runNextBudgetedStep(ctx, steps)
+}
+return out, nil
+```
+
+In a budgeted loop, check `steps.Ready()` after a failed Step before spending
+another attempt. A transport failure stops the chain. A pure output schema
+failure from the sync adapter can prepare a correction.
+
+If the host needs a correction, call `steps.Feedback(approvedText)` while
+the step context is live, check its error, then call Step again if budget
+remains. Submit only text authorized by the application. Format and tool
+argument errors already prepare safe guidance. Treat a response accompanying
+a transport error as diagnostic and stop. See the [executable budget loop](examples/basic_chat/structured_steps/run.go)
+and [transition table](docs/schema-data-contract.md#sequential-structured-attempts).
+After a successful step the short closure has finished. Create a new chain
+for a separate request.
 
 **Timeouts and HTTP:** adapters do not set `context.WithTimeout` or client `Timeout` for you; the request honors only the `context.Context` you pass. Configure HTTP deadlines and transports when you construct the vendor SDK (for example OpenAI: `openai.NewClient(option.WithHTTPClient(httpClient))`). You can also wrap `Invoker` with timeouts or retries outside this library.
 
-**Illustrative outer retry** (pseudo-code; use your own retry policy outside this library):
+For a positive attempt limit, stop on success or when the chain closes.
+This leaves the last failure available to the caller.
 
 ```go
-step := prompty.NewStructuredExecutor[MyDTO](invoker, exec)
+steps := prompty.NewStructuredSteps[MyDTO](invoker, exec)
 var out *MyDTO
 var err error
-for attempt := 0; attempt < maxAttempts; attempt++ {
-	out, err = step(ctx)
-	if err == nil {
-		break
-	}
-	if _, ok := err.(*prompty.ValidationError); ok {
-		continue
-	}
-	if _, ok := err.(*prompty.ToolCallError); ok {
-		continue
-	}
-	break
+for range maxAttempts {
+    out, _, err = steps.Step(ctx)
+    if err == nil || !steps.Ready() {
+        break
+    }
 }
 ```
 
@@ -454,20 +517,20 @@ See `examples/secure_prompt` for a runnable example.
 
 This repo uses **Go Workspaces** (`go.work`). The root and all adapter/registry submodules must be listed there so that changes to the core `prompty` package and adapters compile together in one PR without publishing intermediate versions.
 
-**Build and test** (from repo root):
+From the repository root, build the core in workspace mode and test all modules independently.
 
 ```bash
-go work sync
 go build ./...
-go test ./...
-cd adapter/openai && go build . && go test . && cd ../..
-cd adapter/anthropic && go build . && go test . && cd ../..
-cd adapter/gemini && go build . && go test . && cd ../..
-cd adapter/ollama && go build . && go test . && cd ../..
-cd remoteregistry/git && go build . && go test . && cd ../..
+make test
 ```
 
-`go.work` is the authoritative module inventory; `make lint` and `make test` cover all workspace modules and generated consumers.
+Use `go work sync` only when intentionally updating module requirements.
+It can rewrite multiple `go.mod` and `go.sum` files. Review those changes before committing.
+
+`make modules` discovers modules from go.mod files. `make lint` and `make test`
+check the packages in those modules. Go skips `testdata` during package discovery.
+Run `make test-e2e` to regenerate the fixtures and test and vet their output
+in standalone consumer modules.
 
 **Benchmarks:** allocations depend on binding, cloning and rendering paths. Pools reuse selected scratch buffers/maps; they do not make the whole API allocation-free. Measure allocs/op and B/op for the relevant benchmark:
 
@@ -475,17 +538,7 @@ cd remoteregistry/git && go build . && go test . && cd ../..
 go test -bench=BenchmarkRenderPlanExecute -benchmem ./...
 ```
 
-**Running examples locally:** `go.work` includes `./examples/basic_chat`, `./examples/git_prompts`, `./examples/funcmap_tools`, and `./examples/secure_prompt`. Run basic_chat from its manifest directory: `cd examples/basic_chat && go run .`. From the repo root, `go run ./examples/secure_prompt` runs the data-isolation example. The secure_prompt example embeds its manifest and works from any working directory; it demonstrates both escapeXML and randomHex (randomized delimiters). Each example’s `go.mod` uses `replace` for local development; remove those when using a published module.
-
-### Release transaction contract (task45)
-
-Release preparation uses an explicit committed source in an isolated staging checkout; the user's branch/detached HEAD, index, tracked/untracked files and unrelated tags remain untouched. Synthetic release commits are unsigned and do not invoke the user's signing agent; signing/tag-attestation policy requires a separate explicit workflow. Only inventoried module manifests may change, and their complete diff is checked before creating the release commit. Validate publishable module graphs with GOWORK=off separately from workspace checks, including same-release intermodule dependencies. Workspace-only success is insufficient.
-
-Publish only the exact newly prepared root/submodule tag refs, with automatic followed-tag publication disabled, preferably in one atomic push. Remotes without atomic support fail explicitly; there is no silent non-atomic fallback. Record source/release commits, intended refs and target version before publication. A failed or uncertain push requires remote-ref reconciliation: all expected refs at their intended commit means published; none means unpublished and explicitly retryable at the same version; a partial/conflicting/unknown set blocks a new version and requires explicit recovery. Never delete unrelated or potentially published refs blindly. Preparation never leaves stale version-calculation tags in the user's checkout.
-
-Release state is retained under the repository Git directory in `prompty-release/transaction.json` and its staging checkout. Use `bash scripts/release.sh reconcile` to inspect remote evidence, `resume` to publish/reconcile the same prepared version, or `abort` only after proving all intended refs absent. A pending transaction blocks a fresh patch/break release. Standalone graph validation uses locally served archives of the prepared modules with `GOWORK=off`, no local replacements, and checks that compilation needs no manifest edits. This permits verification before remote tags exist.
-
-The release tooling targets macOS and Linux with bash, Python 3.8+ (standard library), Git and the declared Go toolchain, using portable manifest edits. Current unversioned module paths support v0 releases only; crossing a major-version import boundary is rejected until module/import migration is explicitly implemented. Acceptance runs exclusively against disposable local bare remotes, including rejected publication and uncertain/reconciled outcomes; task45 does not authorize real publication.
+**Running examples locally:** `go.work` includes `./examples/basic_chat`, `./examples/git_prompts`, `./examples/funcmap_tools`, `./examples/host_dispatch`, and `./examples/secure_prompt`. Set OPENAI_MODEL and OPENAI_API_KEY for basic_chat, GEMINI_MODEL and GEMINI_API_KEY for git_prompts. See the [offline comparison and model migration](docs/migration.md#explicit-model-selection). Run basic_chat from its manifest directory: `cd examples/basic_chat && go run .`. From the repo root, `go run ./examples/secure_prompt` runs the data-isolation example. The secure_prompt example embeds its manifest and works from any working directory; it demonstrates both escapeXML and randomHex (randomized delimiters). Each example’s `go.mod` uses `replace` for local development; remove those when using a published module.
 
 Codegen inventories all output filenames and public Go identifiers (including shared helpers and normalized property names) before writing. Reject conflicting sources with actionable identities, never successful partial output. Validate configuration version and complete input documents. Generated files are staged before publication; only explicitly inventoried generator-owned files may be replaced or cleaned up. Arbitrary consumer files remain host-owned. A valid generated consumer must compile, and repeated generation must produce an empty diff.
 
@@ -496,9 +549,10 @@ MIT. See [LICENSE](LICENSE).
 
 ## Repository verification and releases
 
-Use `make modules` to inspect the automatically discovered modules. All verification
-commands use `GOWORK=off`; development manifests link internal modules with local
-`replace` directives.
+Use `make modules` to inspect the automatically discovered modules. Make exports
+`GOWORK=off` for per-module checks. Development manifests link internal modules
+with local `replace` directives. The generator’s presence test creates a temporary
+workspace for its nested consumer test.
 
 ```sh
 make lint
@@ -510,7 +564,10 @@ make test-e2e
 See [verification](docs/verification.md) for test profiles and prerequisites, and
 [release runbook](docs/release/runbook.md) for isolated release candidates,
 atomic source/tag publication and inspect/resume/finish recovery.
-`make test-live`, benchmarks and fuzz campaigns are separate from CI/release gates.
+CI runs the four checks above. Release verification also requires live test discovery,
+govulncheck, coverage, fuzzing and benchmarks. Run `make matrix` with approved test
+credentials and budget. After checking the source SHA and logs, use
+`make release RELEASE_SOURCE="$source_sha"` for a breaking release.
 
 The [schema and JSON data contract](docs/schema-data-contract.md) defines exact dynamic numbers, reflection errors, input composition and generated presence validation. `ExtractSchema` returns both the schema and an error.
 

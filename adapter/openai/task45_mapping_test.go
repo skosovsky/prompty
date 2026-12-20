@@ -10,8 +10,8 @@ import (
 
 	"testing"
 
-	sdk "github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
+	sdk "github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
 
 	"github.com/stretchr/testify/require"
 
@@ -33,7 +33,7 @@ func TestChatDeveloperAndPDFWireMapping(t *testing.T) {
 	}}
 	before := execution.Clone()
 	// Act.
-	params, err := New().Translate(execution)
+	params, err := New(WithModel("fixture")).Translate(execution)
 	require.NoError(t, err)
 	encoded, err := json.Marshal(params)
 	require.NoError(t, err)
@@ -68,7 +68,7 @@ func TestChatCheckedHTTPRolesAndPDF(t *testing.T) {
 	// Arrange: receive the actual SDK request body, with explicit profile MIME support.
 	var calls atomic.Int32
 	requests := make(chan []byte, 1)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		calls.Add(1)
 		body, _ := io.ReadAll(request.Body)
 		requests <- body
@@ -76,7 +76,11 @@ func TestChatCheckedHTTPRolesAndPDF(t *testing.T) {
 		_, _ = io.WriteString(w, captureResponseFixture)
 	}))
 	t.Cleanup(server.Close)
-	client := sdk.NewClient(option.WithBaseURL(server.URL), option.WithAPIKey("fixture"))
+	client := sdk.NewClient(
+		option.WithHTTPClient(server.Client()),
+		option.WithBaseURL(server.URL),
+		option.WithAPIKey("fixture"),
+	)
 	profile := prompty.CapabilityProfile{
 		Identity:   prompty.ProfileIdentity{Provider: "openai", Endpoint: server.URL, Model: "fixture"},
 		Provenance: "actual local SDK body",

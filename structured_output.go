@@ -9,9 +9,16 @@ import (
 	"io"
 	"reflect"
 	"strings"
+
+	"github.com/skosovsky/prompty/internal/errclass"
+	"github.com/skosovsky/prompty/internal/structuredcheck"
+	"github.com/skosovsky/prompty/internal/toolcheck"
 )
 
-const semanticFeedbackTemplate = "The JSON format is valid, but data violates business rules: %v. Fix it."
+const (
+	validationFeedbackText = "Return a valid JSON value that matches the requested schema."
+	semanticGuidance       = "The data violates business rules. Return a corrected JSON value."
+)
 
 // Validatable allows caller-owned types to enforce post-unmarshal business rules.
 type Validatable interface {
@@ -21,81 +28,163 @@ type Validatable interface {
 // ExecuteWithStructuredOutput performs a single request to the LLM and parses the response as JSON into type T.
 func ExecuteWithStructuredOutput[T any](
 	ctx context.Context,
-	invoker Invoker,
+	invoker SyncInvoker,
 	exec *PromptExecution,
 ) (*T, error) {
-	if invoker == nil {
+	var attempt structuredAttempt
+	value, err := runStructured[T](ctx, invoker, exec, &attempt)
+	return value, err
+}
+
+type structuredAttempt struct {
+	work             *PromptExecution
+	response         *Response
+	correction       bool
+	retryDocument    bool
+	outputClassified bool
+}
+
+func runStructured[T any](
+	ctx context.Context,
+	invoker SyncInvoker,
+	exec *PromptExecution,
+	a *structuredAttempt,
+) (*T, error) {
+	if ctx == nil {
+		return nil, context.Canceled
+	}
+	if err := toolcheck.Err(ctx); err != nil {
+		return nil, err
+	}
+	value, err := executeStructuredAttempt[T](ctx, invoker, exec, a)
+	if canceled := toolcheck.Err(ctx); canceled != nil {
+		a.correction = false
+		a.retryDocument = false
+		return nil, errclass.JoinIndependent(canceled, err)
+	}
+	return value, err
+}
+
+func executeStructuredAttempt[T any](
+	ctx context.Context,
+	invoker SyncInvoker,
+	exec *PromptExecution,
+	a *structuredAttempt,
+) (*T, error) {
+	if toolcheck.Missing(invoker) {
 		return nil, errors.New("structured output: invoker is nil")
 	}
+	work, err := prepareStructuredExecution[T](exec)
+	if err != nil {
+		return nil, err
+	}
+	validator, err := compileSchemaSnapshot(work.Validator, work.ResponseFormat.Schema, work.ResponseFormat.Dialect)
+	if err != nil {
+		return nil, err
+	}
+	for _, msg := range work.Messages {
+		if err = validateStructuredMessage(msg); err != nil {
+			return nil, err
+		}
+	}
+	var destination ProfileIdentity
+	if err = checkToolContinuation(work, nil, destination); err != nil {
+		return nil, err
+	}
+	if err = validateDispatchBoundary(ctx, work); err != nil {
+		return nil, err
+	}
+	a.work = work
+	callCtx := structuredcheck.Begin(ctx)
+	response, callErr := invoker.Execute(callCtx, work.Clone())
+	err = a.receive(response, callErr)
+	var value *T
+	if kind := structuredcheck.Match(callCtx, response, callErr); kind != structuredcheck.Unknown &&
+		a.response != nil && a.response.Outcome == OutcomeCompleted {
+		err = a.outputError(callErr, kind)
+	} else if err == nil &&
+		ctx.Err() == nil {
+		value, err = readStructured[T](a, validator)
+	}
+	return value, err
+}
 
-	workExec, err := prepareStructuredExecution[T](exec)
-	if err != nil {
-		return nil, err
+func (a *structuredAttempt) receive(response *Response, callErr error) error {
+	// A direct validation failure in lieu of a response can supply repair
+	// evidence. Only a verified local output check can override a separate error.
+	if response == nil && callErr != nil {
+		switch e := callErr.(type) { //nolint:errorlint // Wrapped transport errors cannot authorize correction.
+		case *ToolCallError:
+			if e != nil {
+				response = e.Response
+				a.correction = true
+			}
+		case *ValidationError:
+			a.correction = e != nil
+		}
 	}
-	validator, err := compileSchemaSnapshot(
-		workExec.Validator,
-		workExec.ResponseFormat.Schema,
-		workExec.ResponseFormat.Dialect,
-	)
-	if err != nil {
-		return nil, err
+	if response == nil {
+		if callErr != nil {
+			return callErr
+		}
+		return errors.New("structured output: nil response")
 	}
-	if validator == nil {
-		return nil, ErrSchemaValidatorRequired
+	if err := ValidateResponseMetadata(response); err != nil {
+		a.correction = false
+		if callErr != nil {
+			return errclass.JoinIndependent(callErr, err)
+		}
+		return err
 	}
-	if boundaryErr := validateDispatchBoundary(ctx, workExec); boundaryErr != nil {
-		return nil, boundaryErr
+	a.response = CloneResponse(response)
+	if callErr != nil {
+		return callErr
 	}
-	resp, err := invoker.Execute(ctx, workExec.Clone())
-	if err != nil {
-		return nil, err
+	if response.Outcome != OutcomeCompleted {
+		return &OutcomeError{Outcome: response.Outcome, FinishReason: response.FinishReason}
 	}
-	if resp == nil {
-		return nil, errors.New("structured output: nil response")
-	}
-	if metadataErr := ValidateResponseMetadata(resp); metadataErr != nil {
-		return nil, metadataErr
-	}
-	if resp.Outcome != OutcomeCompleted {
-		return nil, &OutcomeError{Outcome: resp.Outcome, FinishReason: resp.FinishReason}
-	}
+	return nil
+}
 
-	assistantMsg, err := resp.AssistantMessage()
-	if err != nil {
-		return nil, err
+func (a *structuredAttempt) outputError(err error, kind structuredcheck.Kind) error {
+	a.outputClassified = true
+	switch kind {
+	case structuredcheck.Decode:
+		a.retryDocument = true
+	case structuredcheck.Invalid:
+		return a.invalid(err, validationFeedbackText)
+	case structuredcheck.Unknown:
+		return errclass.PreserveFailure(err)
+	case structuredcheck.Stopped, structuredcheck.Canceled:
+		// A failed inspection cannot authorize a retry or a correction.
 	}
+	return err
+}
+
+func (a *structuredAttempt) invalid(cause error, feedback string) error {
+	assistantMsg, err := a.response.AssistantMessage()
+	if err != nil {
+		return errclass.JoinIndependent(cause, err)
+	}
+	a.correction = true
+	return &ValidationError{RawAssistantMessage: &assistantMsg, FeedbackPrompt: feedback, Err: cause}
+}
+
+func readStructured[T any](a *structuredAttempt, validator ValueValidator) (*T, error) {
+	resp := a.response
 	rawText, err := resp.StrictText()
 	if err != nil {
-		return nil, &ValidationError{
-			RawAssistantMessage: &assistantMsg,
-			FeedbackPrompt:      validationFeedbackText(err),
-			Err:                 err,
-		}
+		return nil, a.invalid(err, validationFeedbackText)
 	}
 	if validationErr := validator.ValidateJSON(JSONDocument(rawText)); validationErr != nil {
-		if errors.Is(validationErr, ErrSchemaJSONDecode) {
-			return nil, validationErr
-		}
-		return nil, &ValidationError{
-			RawAssistantMessage: &assistantMsg,
-			FeedbackPrompt:      validationFeedbackText(validationErr),
-			Err:                 validationErr,
-		}
+		return nil, a.outputError(validationErr, classifyStructuredFailure(validationErr, ErrSchemaJSONDecode))
 	}
 	result, err := decodeStructuredOutput[T](rawText)
 	if err != nil {
-		return nil, &ValidationError{
-			RawAssistantMessage: &assistantMsg,
-			FeedbackPrompt:      validationFeedbackText(err),
-			Err:                 err,
-		}
+		return nil, a.invalid(err, validationFeedbackText)
 	}
 	if err := validateStructuredValue(result); err != nil {
-		return nil, &ValidationError{
-			RawAssistantMessage: &assistantMsg,
-			FeedbackPrompt:      semanticFeedbackText(err),
-			Err:                 err,
-		}
+		return nil, a.invalid(err, semanticFeedbackText(err))
 	}
 	return result, nil
 }
@@ -142,8 +231,8 @@ func decodeStructuredOutput[T any](raw string) (*T, error) {
 	dec.UseNumber()
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&result); err != nil {
-		if hasMarkdownCodeFence(rawText) {
-			return nil, errors.New("structured output: markdown code fences are not supported (JSON-only)")
+		if strings.HasPrefix(rawText, "```") {
+			return nil, fmt.Errorf("structured output: markdown code fences are not supported (JSON-only): %w", err)
 		}
 		return nil, err
 	}
@@ -157,19 +246,6 @@ func decodeStructuredOutput[T any](raw string) (*T, error) {
 		return nil, errors.New("structured output: decoded nil result")
 	}
 	return &result, nil
-}
-
-func hasMarkdownCodeFence(raw string) bool {
-	trimmed := strings.TrimSpace(raw)
-	if strings.HasPrefix(trimmed, "```") {
-		return true
-	}
-	for _, marker := range []string{"```json", "```JSON", "```yaml", "```yml"} {
-		if strings.Contains(raw, marker) {
-			return true
-		}
-	}
-	return false
 }
 
 func isNilStructuredValue[T any](value T) bool {
@@ -243,10 +319,5 @@ func validatableFromValue(value reflect.Value) (Validatable, bool) {
 	return nil, false
 }
 
-func validationFeedbackText(validationError error) string {
-	return fmt.Sprintf("JSON validation failed: %v. Please fix your output.", validationError)
-}
-
-func semanticFeedbackText(validationError error) string {
-	return fmt.Sprintf(semanticFeedbackTemplate, validationError)
-}
+// Both stream and synchronous domain checks retain the cause only on the host.
+func semanticFeedbackText(_ error) string { return semanticGuidance }

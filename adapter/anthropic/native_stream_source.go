@@ -3,11 +3,10 @@ package anthropic
 import (
 	"bytes"
 	"encoding/json"
-	"slices"
 
 	"github.com/skosovsky/prompty"
 
-	"github.com/anthropics/anthropic-sdk-go"
+	"github.com/anthropics/anthropic-sdk-go/v2"
 
 	"github.com/skosovsky/prompty/adapter"
 )
@@ -22,7 +21,7 @@ func validateNativeEventSource(event anthropic.MessageStreamEventUnion) error {
 		return adapter.ErrInvalidResponse
 	}
 	kind, ok := sourceString(fields, wireType, true)
-	if !ok || kind != event.Type {
+	if !ok || kind != event.Type || !validEventFields(kind, fields) {
 		return adapter.ErrInvalidResponse
 	}
 	switch kind {
@@ -33,9 +32,9 @@ func validateNativeEventSource(event anthropic.MessageStreamEventUnion) error {
 		}
 	}
 	switch kind {
-	case "message_start":
+	case wireMessageStart:
 		return validateNativeMessageStart(fields)
-	case "message_delta":
+	case wireMessageDelta:
 		return validateNativeMessageDelta(fields)
 	case wireContentBlockStart:
 		return validateNativeBlockStart(fields)
@@ -43,12 +42,16 @@ func validateNativeEventSource(event anthropic.MessageStreamEventUnion) error {
 	if kind != wireContentBlockDelta {
 		return nil
 	}
+	return validateNativeContentDelta(fields["delta"], event.Delta.Type)
+}
+func validateNativeContentDelta(raw json.RawMessage, expected string) error {
 	var delta map[string]json.RawMessage
-	if json.Unmarshal(fields["delta"], &delta) != nil || delta == nil {
+	if json.Unmarshal(raw, &delta) != nil || delta == nil {
 		return adapter.ErrInvalidResponse
 	}
 	deltaType, ok := sourceString(delta, wireType, true)
-	if !ok || deltaType != event.Delta.Type {
+	if !ok || deltaType != expected || carriesStop(delta) ||
+		hasAnyField(delta, "error", "status", "container") {
 		return adapter.ErrInvalidResponse
 	}
 	var key string
@@ -62,9 +65,15 @@ func validateNativeEventSource(event anthropic.MessageStreamEventUnion) error {
 	case "signature_delta":
 		key = wireSignature
 	case "citations_delta":
-		return validateHostedCitation(delta["citation"])
+		key = wireCitation
 	default:
 		return nil // Existing state machine rejects unsupported variants/context.
+	}
+	if !semanticFields(delta, wireType, key) {
+		return adapter.ErrInvalidResponse
+	}
+	if key == wireCitation {
+		return validateHostedCitation(delta[key])
 	}
 	if _, ok := sourceString(delta, key, false); !ok {
 		return adapter.ErrInvalidResponse
@@ -90,6 +99,9 @@ func validateNativeMessageStart(fields map[string]json.RawMessage) error {
 			return adapter.ErrInvalidResponse
 		}
 	}
+	if !validMessageEnvelope(message) || carriesStop(message) {
+		return adapter.ErrInvalidResponse
+	}
 	var content []json.RawMessage
 	if json.Unmarshal(message["content"], &content) != nil || content == nil {
 		return adapter.ErrInvalidResponse
@@ -102,13 +114,12 @@ func validateNativeMessageDelta(fields map[string]json.RawMessage) error {
 	if err != nil {
 		return err
 	}
+	if !validStopDetails(delta) || !semanticFields(delta, "stop_reason", "stop_sequence", "stop_details", "container") {
+		return adapter.ErrInvalidResponse
+	}
 	if raw, present := delta["stop_reason"]; present && !bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
 		reason, ok := sourceString(delta, "stop_reason", true)
-		if !ok ||
-			!slices.Contains(
-				[]string{"end_turn", "max_tokens", "stop_sequence", wireToolUse, "pause_turn", "refusal"},
-				reason,
-			) {
+		if !ok || !knownReason(reason) {
 			return adapter.ErrInvalidResponse
 		}
 	}
@@ -120,7 +131,7 @@ func validateNativeUsageSource(raw json.RawMessage) error {
 	if err != nil {
 		return prompty.ErrUsage
 	}
-	for _, key := range []string{"input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"} {
+	for _, key := range observedCounterKeys() {
 		if _, present := usage[key]; present {
 			if _, ok := sourceIndex(usage, key); !ok {
 				return prompty.ErrUsage
@@ -135,25 +146,45 @@ func validateNativeBlockStart(fields map[string]json.RawMessage) error {
 	if err != nil {
 		return err
 	}
+	if carriesStop(block) || hasAnyField(block, "error", "status") {
+		return adapter.ErrInvalidResponse
+	}
 	kind, ok := sourceString(block, wireType, true)
-	if !ok {
+	if !ok || !validBlockFields(kind, block) {
 		return adapter.ErrInvalidResponse
 	}
 	switch kind {
 	case wireToolUse:
-		for _, key := range []string{"id", "name"} {
-			if _, ok := sourceString(block, key, true); !ok {
-				return adapter.ErrInvalidResponse
-			}
-		}
+		return validateLocalCall(block)
 	case wireThinking:
 		if _, ok := sourceString(block, wireThinking, false); !ok {
 			return adapter.ErrInvalidResponse
 		}
 	case wireRedactedThinking:
-		if _, ok := sourceString(block, "data", true); !ok {
+		if _, ok := sourceString(block, wireData, true); !ok {
 			return adapter.ErrInvalidResponse
 		}
 	}
 	return nil
+}
+
+func validEventFields(kind string, fields map[string]json.RawMessage) bool {
+	switch kind {
+	case wireMessageStart:
+		return semanticFields(fields, wireType, wireMessage)
+	case wireMessageDelta:
+		return semanticFields(fields, wireType, "delta", "usage")
+	case wireContentBlockStart:
+		return semanticFields(fields, wireType, "index", "content_block")
+	case wireContentBlockDelta:
+		return semanticFields(fields, wireType, "index", "delta")
+	case wireContentBlockStop:
+		return semanticFields(fields, wireType, "index")
+	default:
+		return semanticFields(fields, wireType)
+	}
+}
+
+func observedCounterKeys() []string {
+	return []string{"input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"}
 }

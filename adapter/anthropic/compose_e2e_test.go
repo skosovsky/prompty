@@ -40,7 +40,7 @@ func composedCachePolicyExecution(t *testing.T) *prompty.PromptExecution {
 func TestE2EComposeCachePolicy_Anthropic(t *testing.T) {
 	t.Parallel()
 	exec := composedCachePolicyExecution(t)
-	params, err := provider.New().Translate(exec)
+	params, err := provider.New(provider.WithModel("fixture")).Translate(exec)
 	require.NoError(t, err)
 	require.NotEmpty(t, params.System)
 	require.NotNil(t, params.System[0].CacheControl)

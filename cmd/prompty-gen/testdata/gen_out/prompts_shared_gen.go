@@ -440,7 +440,7 @@ func (i PromptIndex) Lookup(id PromptID) (PromptEntry, bool) {
 	case SupportAgent:
 		metadata = prompty.PromptMetadata{ID: "support_agent", Version: "1.2", Description: "Customer support agent"}
 		requiredTools = []string{}
-		descriptor = prompty.ManifestDescriptor{ID: "support_agent", Digest: "source-bundle.v1:sha256:9b5622554af9f232818e68601b818f539701becf502c244cbd148047bab76bb3"}
+		descriptor = prompty.ManifestDescriptor{ID: "support_agent", Digest: "source-bundle.v1:sha256:b43b96999b3a4f27b7d164739402ed515d2d8485a0ef2f59d7773eb81409098e"}
 		newRecipeFromJSON = func(ctx context.Context, payload []byte) (Recipe, error) {
 			if i.registry == nil {
 				return nil, fmt.Errorf("prompt index: registry is required for %q", "support_agent")

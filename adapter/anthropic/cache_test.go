@@ -9,8 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/anthropics/anthropic-sdk-go"
-	"github.com/anthropics/anthropic-sdk-go/option"
+	"github.com/anthropics/anthropic-sdk-go/v2"
+	"github.com/anthropics/anthropic-sdk-go/v2/option"
 	"github.com/stretchr/testify/require"
 
 	"github.com/skosovsky/prompty"
@@ -107,7 +107,7 @@ func TestCacheMarkerLimitAndTTLOrderNeverDispatch(t *testing.T) {
 					Provider: "anthropic", Controls: prompty.JSONDocument(`{"ttl":"` + ttl + `"}`)}})
 		}
 		// Act: absent SDK client cannot be reached for this invalid mapping.
-		_, err := New().Translate(exec)
+		_, err := New(WithModel("fixture")).Translate(exec)
 		// Assert.
 		require.ErrorIs(t, err, prompty.ErrCacheRequirement)
 		require.NotErrorIs(t, err, adapter.ErrNoClient)

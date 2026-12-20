@@ -7,8 +7,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 
-	sdk "github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
+	sdk "github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
 
 	"github.com/skosovsky/prompty"
 	"github.com/skosovsky/prompty/adapter"
@@ -16,7 +16,7 @@ import (
 
 func ExampleAdapter_requestCache() {
 	// Local SDK fixture: this profile is evidence only for this test transport.
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(
 			w,
@@ -24,7 +24,11 @@ func ExampleAdapter_requestCache() {
 		)
 	}))
 	defer server.Close()
-	client := sdk.NewClient(option.WithAPIKey("fixture"), option.WithBaseURL(server.URL))
+	client := sdk.NewClient(
+		option.WithAPIKey("fixture"),
+		option.WithHTTPClient(server.Client()),
+		option.WithBaseURL(server.URL),
+	)
 	profile := prompty.CapabilityProfile{
 		Identity:   prompty.ProfileIdentity{Provider: "openai", Endpoint: server.URL, Model: "fixture"},
 		Provenance: "local fixture, not live model support",

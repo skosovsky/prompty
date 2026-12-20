@@ -145,3 +145,40 @@ func (m *mockAdapter[Req, Resp]) Execute(ctx context.Context, req Req) (Resp, er
 func (m *mockAdapter[Req, Resp]) ParseResponse(raw Resp) (*prompty.Response, error) {
 	return m.parseResponse(raw)
 }
+
+type fixedTokenCounter int
+
+func (count fixedTokenCounter) EstimateTokens(execution *prompty.PromptExecution) (int, error) {
+	if execution == nil {
+		return 0, ErrNilExecution
+	}
+	return int(count), nil
+}
+
+func TestRuntimeOptionalContracts(t *testing.T) {
+	t.Parallel()
+	// Arrange.
+	type provider struct {
+		ProviderAdapter[string, string]
+	}
+	client := NewRuntimeClient(provider{&mockAdapter[string, string]{}})
+	execution := prompty.SimplePrompt("estimate")
+	counter := fixedTokenCounter(777)
+
+	// Act.
+	_, descriptorErr := client.RuntimeDescriptor()
+	_, estimatorErr := client.TokenEstimator()
+	count, err := EstimateTokens(counter, execution)
+	_, nilErr := EstimateTokens(counter, nil)
+	_, missingErr := EstimateTokens(nil, execution)
+	_, strictErr := EstimateTokensStrict(nil, execution)
+
+	// Assert.
+	require.ErrorIs(t, descriptorErr, ErrNoRuntimeDescriptor)
+	require.ErrorIs(t, estimatorErr, ErrNoTokenEstimator)
+	require.NoError(t, err)
+	require.Equal(t, 777, count)
+	require.ErrorIs(t, nilErr, ErrNilExecution)
+	require.ErrorIs(t, missingErr, ErrNoTokenEstimator)
+	require.ErrorIs(t, strictErr, ErrNoTokenEstimator)
+}

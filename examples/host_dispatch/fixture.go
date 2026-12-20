@@ -10,16 +10,15 @@ import (
 	"net/http/httptest"
 	"sync"
 
-	"github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
+	"github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
 	"github.com/skosovsky/toolsy"
 
 	"github.com/skosovsky/prompty"
 	"github.com/skosovsky/prompty/adapter"
 	openaiadapter "github.com/skosovsky/prompty/adapter/openai"
+	dispatch "github.com/skosovsky/prompty/integration/toolsy"
 )
-
-const lookupSchema = `{"type":"object","properties":{"id":{"type":"integer"}},"required":["id"],"additionalProperties":false}`
 
 // LookupArgs is the application's BYOT input.
 type LookupArgs struct {
@@ -83,7 +82,7 @@ func (tool LookupTool) Execute(
 		tool.Effect(input.Clone())
 	}
 	if tool.BusinessFailure {
-		return toolsy.NewValidationError("private diagnostic must not reach model")
+		return dispatch.NewBusinessError("private diagnostic must not reach model")
 	}
 	return yield(
 		toolsy.Chunk{
@@ -98,7 +97,7 @@ func (tool LookupTool) Execute(
 // Recorded requests are owned snapshots protected against concurrent access.
 type Fixture struct {
 	Server      *httptest.Server
-	Client      prompty.Invoker
+	Client      prompty.SyncInvoker
 	Destination prompty.ProfileIdentity
 	mu          sync.Mutex
 	requests    [][]byte
@@ -107,7 +106,7 @@ type Fixture struct {
 // NewFixture returns duplicate name/args with distinct IDs, then a final answer.
 func NewFixture() *Fixture {
 	fixture := &Fixture{}
-	fixture.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+	fixture.Server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		body, err := io.ReadAll(request.Body)
 		if err != nil {
 			http.Error(w, "read failed", http.StatusBadRequest)
@@ -132,6 +131,7 @@ func NewFixture() *Fixture {
 	}))
 	sdk := openai.NewClient(
 		option.WithBaseURL(fixture.Server.URL),
+		option.WithHTTPClient(fixture.Server.Client()),
 		option.WithAPIKey("offline-fixture"),
 		option.WithMaxRetries(0),
 	)
@@ -159,40 +159,12 @@ func (fixture *Fixture) Requests() [][]byte {
 	return out
 }
 
-// Execution builds a caller-owned scoped request from tool names.
-func Execution(names ...string) (*prompty.PromptExecution, error) {
-	execution := prompty.SimplePrompt("look up the exact integer twice")
-	scope := prompty.ToolScope{}
-	for _, name := range names {
-		definition := prompty.ToolDefinition{Name: name, Parameters: prompty.JSONDocument(lookupSchema)}
-		execution.Tools = append(execution.Tools, definition)
-		scope.Allowed = append(scope.Allowed, prompty.ToolManifestFromDefinition(definition))
-	}
-	scoped, err := execution.WithToolScope(scope)
-	if err != nil {
-		return nil, fmt.Errorf("caller scope: %w", err)
-	}
-	return scoped, nil
-}
-
 // Demo executes the complete offline path, including context checkpoint and the
 // next checked SDK request. It does not require network credentials.
 func Demo(ctx context.Context) (string, error) {
 	fixture := NewFixture()
 	defer fixture.Server.Close()
-	execution, err := Execution("lookup")
-	if err != nil {
-		return "", err
-	}
-	registry, err := toolsy.NewRegistryBuilder().Add(LookupTool{Name: "lookup"}).Build()
-	if err != nil {
-		return "", fmt.Errorf("caller registry: %w", err)
-	}
-	session, err := toolsy.NewSession(registry)
-	if err != nil {
-		return "", fmt.Errorf("caller session: %w", err)
-	}
-	validator, err := NewValidator()
+	bridge, execution, err := prepare(ctx, fixture.Destination, LookupTool{Name: lookupName})
 	if err != nil {
 		return "", err
 	}
@@ -208,11 +180,11 @@ func Demo(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	batch, err := Admit(ctx, execution, restored, nil, validator, fixture.Destination)
+	batch, err := bridge.Admit(ctx, execution, restored, nil, fixtureIDs())
 	if err != nil {
 		return "", err
 	}
-	if err = batch.Run(ctx, session); err != nil {
+	if err = batch.Run(ctx); err != nil {
 		return "", err
 	}
 	continuation, err := batch.Execution()
@@ -223,14 +195,8 @@ func Demo(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("caller continuation: %w", err)
 	}
-	if final.Outcome != prompty.OutcomeCompleted {
-		return "", prompty.ErrResponseOutcome
-	}
-	text, err := final.StrictText()
-	if err != nil {
-		return "", fmt.Errorf("caller final text: %w", err)
-	}
-	return text, nil
+	// Tool requests are separate outcomes. Never deliver their partial text.
+	return final.CompletedText()
 }
 
 // DecodeRequests decodes raw requests without losing dynamic integer precision.

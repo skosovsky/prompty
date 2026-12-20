@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/openai/openai-go/v3"
+	"github.com/openai/openai-go/v4"
 
 	"github.com/skosovsky/prompty/adapter"
 	"github.com/skosovsky/prompty/internal/cast"

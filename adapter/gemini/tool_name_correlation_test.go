@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 
+	"github.com/skosovsky/prompty/localtools"
+
 	"github.com/stretchr/testify/require"
 	"google.golang.org/genai"
 
@@ -29,11 +31,19 @@ func (f *nameCorrelationFixture) Execute(context.Context, *Request) (*genai.Gene
 	}}}, nil
 }
 
-//nolint:nestif // Keep the complete ordered provider fixture and its assertions in one scenario.
 func TestCheckedIDlessToolCallsPreserveNameThroughContinuation(t *testing.T) {
 	t.Parallel()
-	for _, scenario := range []string{"unique", "duplicate", "no requirement", "unknown knowledge"} {
-		t.Run(scenario, func(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		wantErr error
+		calls   int
+	}{
+		{"unique", nil, 1},
+		{"duplicate", adapter.ErrUnsupportedContentType, 1},
+		{"no requirement", prompty.ErrToolScope, 1},
+		{"unknown knowledge", adapter.ErrCapabilityRequirement, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			// Arrange: actual Gemini Translate/Parse and checked client, intercepted SDK execution.
 			profile := geminiStateFixtureProfile()
@@ -41,53 +51,43 @@ func TestCheckedIDlessToolCallsPreserveNameThroughContinuation(t *testing.T) {
 				prompty.CapabilityTools:               prompty.CapabilitySupported,
 				prompty.CapabilityToolNameCorrelation: prompty.CapabilitySupported,
 			}
-			if scenario == "unknown knowledge" {
+			if tc.name == "unknown knowledge" {
 				profile.Capabilities[prompty.CapabilityToolNameCorrelation] = prompty.CapabilityUnknown
 			}
 			fixture := &nameCorrelationFixture{
 				Adapter:   New(WithModel("fixture"), WithProfiles(profile.Identity.Endpoint, profile)),
 				calls:     0,
-				duplicate: scenario == "duplicate",
+				duplicate: tc.name == "duplicate",
 			}
 			execution := prompty.SimplePrompt("fixture")
 			execution.Tools = []prompty.ToolDefinition{{Name: "lookup"}}
-			if scenario != "no requirement" {
+			if tc.name != "no requirement" {
 				execution.Requirements.Capabilities = []string{prompty.CapabilityToolNameCorrelation}
 			}
 			invoked := 0
-			registry := prompty.NewTypedToolRegistry()
-			tool, err := prompty.NewTypedTool(
+			registry := localtools.NewTypedToolRegistry()
+			tool, err := localtools.NewTypedTool(
 				"lookup",
 				func(_ context.Context, _ struct{}) (string, error) { invoked++; return "fixture", nil },
 			)
 			require.NoError(t, err)
-			require.NoError(t, prompty.RegisterTool(registry, tool))
+			require.NoError(t, localtools.RegisterTool(registry, tool))
 			// Act.
-			updated, err := prompty.ExecuteWithTypedTools(
+			updated, err := localtools.ExecuteWithTypedTools(
 				context.Background(),
 				adapter.NewClient(fixture),
 				execution,
 				registry,
 			)
 			// Assert: exact caller policy controls handler admission, no fabricated provider ID.
-			if scenario != "unique" {
+			require.Equal(t, tc.calls, fixture.calls)
+			if tc.wantErr != nil {
 				require.Zero(t, invoked)
-				if scenario == "unknown knowledge" {
-					require.ErrorIs(t, err, adapter.ErrCapabilityRequirement)
-					require.Zero(t, fixture.calls)
-				} else {
-					if scenario == "duplicate" {
-						require.ErrorIs(t, err, adapter.ErrUnsupportedContentType)
-					} else {
-						require.ErrorIs(t, err, prompty.ErrToolScope)
-					}
-					require.Equal(t, 1, fixture.calls)
-				}
+				require.ErrorIs(t, err, tc.wantErr)
 				return
 			}
 			require.NoError(t, err)
 			require.Equal(t, 1, invoked)
-			require.Equal(t, 1, fixture.calls)
 			request, err := fixture.Translate(updated)
 			require.NoError(t, err)
 			call := request.Contents[1].Parts[0].FunctionCall

@@ -74,7 +74,7 @@ func TestResponsesCreateStreamOriginalOutputAndOutcomes(t *testing.T) {
 			case "refusal":
 				want = prompty.ErrResponseOutcome
 			}
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				writeResponseSSEFixture(w, outputResponseSSEFixture(document, status, scenario == "refusal"))
 			}))
 			defer server.Close()

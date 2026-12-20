@@ -11,10 +11,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
-	"github.com/openai/openai-go/v3/shared"
-	"github.com/openai/openai-go/v3/shared/constant"
+	"github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
+	"github.com/openai/openai-go/v4/shared"
+	"github.com/openai/openai-go/v4/shared/constant"
 
 	"github.com/skosovsky/prompty"
 	"github.com/skosovsky/prompty/adapter"
@@ -42,9 +42,9 @@ func WithClient(c *openai.Client) Option {
 	return func(a *Adapter) { a.client = c }
 }
 
-// New returns an Adapter with default model set to gpt-4o. Options can override the default model.
+// New requires an explicit model via WithModel or the execution.
 func New(opts ...Option) *Adapter {
-	a := &Adapter{client: nil, endpoint: "", profiles: nil, defaultModel: openai.ChatModelGPT4o}
+	a := &Adapter{client: nil, endpoint: "", profiles: nil, defaultModel: ""}
 	for _, opt := range opts {
 		opt(a)
 	}
@@ -58,8 +58,16 @@ func (a *Adapter) RuntimeDescriptor() adapter.RuntimeDescriptor {
 		endpoint = "https://api.openai.com/v1"
 	}
 	return adapter.CloneRuntimeDescriptor(
-		adapter.RuntimeDescriptor{HostedToolCapabilities: nil, MessageAnnotationCapabilities: nil,
-			Name: wireOpenai, Endpoint: endpoint, DefaultModel: a.defaultModel,
+		adapter.RuntimeDescriptor{
+			HostedToolCapabilities:        nil,
+			MessageAnnotationCapabilities: nil,
+			Name:                          wireOpenai,
+			Endpoint:                      endpoint,
+			ModelCollections:              nil,
+			ModelInPath:                   false,
+			DefaultModel:                  a.defaultModel,
+			DefaultMaxTokens:              0,
+			ToolResultMediaCapability:     "", NativeOnlyCapability: "", StructuredOutputMIME: "",
 			Profiles:          a.profiles,
 			ReasoningSettings: []string{wireReasoningEffort},
 		},
@@ -74,7 +82,13 @@ func WithProfiles(endpoint string, profiles ...prompty.CapabilityProfile) Option
 		adapter.RuntimeDescriptor{
 			Name:                          "",
 			Endpoint:                      "",
+			ModelCollections:              nil,
+			ModelInPath:                   false,
 			DefaultModel:                  "",
+			DefaultMaxTokens:              0,
+			ToolResultMediaCapability:     "",
+			NativeOnlyCapability:          "",
+			StructuredOutputMIME:          "",
 			ReasoningSettings:             nil,
 			HostedToolCapabilities:        nil,
 			MessageAnnotationCapabilities: nil,
@@ -153,6 +167,11 @@ func (a *Adapter) Translate(exec *prompty.PromptExecution) (*openai.ChatCompleti
 	if err := adapter.ValidateExecution(exec); err != nil {
 		return nil, err
 	}
+	model, modelErr := adapter.ResolveModel(a.defaultModel, exec.ModelOptions)
+	if modelErr != nil {
+		return nil, modelErr
+	}
+
 	if err := adapter.ValidateMessageAnnotationMappings(exec, a.RuntimeDescriptor()); err != nil {
 		return nil, err
 	}
@@ -173,7 +192,7 @@ func (a *Adapter) Translate(exec *prompty.PromptExecution) (*openai.ChatCompleti
 	// Whole-request controls do not introduce message/part cache markers.
 	params := &openai.ChatCompletionNewParams{
 		Messages: make([]openai.ChatCompletionMessageParamUnion, 0, len(working.Messages)),
-		Model:    a.defaultModel,
+		Model:    model,
 	}
 	if err := applyChatRequestCache(params, exec.RequestCache); err != nil {
 		return nil, err
@@ -202,6 +221,10 @@ func (a *Adapter) Execute(ctx context.Context, req *openai.ChatCompletionNewPara
 	if req == nil {
 		return nil, adapter.ErrNilExecution
 	}
+	if _, err := adapter.ResolveModel(req.Model, nil); err != nil {
+		return nil, err
+	}
+
 	raw, err := a.client.Chat.Completions.New(ctx, *req, option.WithMaxRetries(0))
 	return raw, adapter.SafeProviderError(ctx, err)
 }
@@ -423,7 +446,8 @@ func (a *Adapter) ParseResponse(completion *openai.ChatCompletion) (*prompty.Res
 	if len(completion.Choices) == 0 {
 		return nil, adapter.ErrEmptyResponse
 	}
-	if len(completion.Choices) != 1 || completion.Choices[0].Index != 0 {
+	if len(completion.Choices) != 1 || completion.Choices[0].Index != 0 ||
+		!validChoiceSource(completion.RawJSON(), 1) {
 		return nil, fmt.Errorf("%w: expected one choice at index zero", adapter.ErrInvalidResponse)
 	}
 	msg := completion.Choices[0].Message
@@ -538,6 +562,15 @@ func (a *Adapter) StreamEvents(
 			yield(nil, adapter.ErrNoClient)
 			return
 		}
+		if req == nil {
+			yield(nil, adapter.ErrNilExecution)
+			return
+		}
+
+		if _, err := adapter.ResolveModel(req.Model, nil); err != nil {
+			yield(nil, err)
+			return
+		}
 		params := *req
 		params.StreamOptions.IncludeUsage = openai.Bool(true)
 		stream := a.client.Chat.Completions.NewStreaming(ctx, params, option.WithMaxRetries(0))
@@ -549,7 +582,7 @@ func (a *Adapter) StreamEvents(
 		for stream.Next() {
 			chunk := stream.Current()
 			captureErr := adapter.CaptureProviderChunk(ctx, chunk.RawJSON(), chunkCaptureMetadata(chunk))
-			if len(chunk.Choices) > 1 || (len(chunk.Choices) == 1 &&
+			if !validChoiceSource(chunk.RawJSON(), len(chunk.Choices)) || (len(chunk.Choices) == 1 &&
 				(!chunk.Choices[0].JSON.Index.Valid() || chunk.Choices[0].Index != 0)) {
 				yield(
 					nil,
@@ -707,6 +740,9 @@ var (
 )
 
 func usageFromOpenAI(usage openai.CompletionUsage) (prompty.Usage, error) {
+	if source := usage.RawJSON(); source != "" {
+		return wireUsage(source, "prompt_tokens", "completion_tokens")
+	}
 	var out prompty.Usage
 	out.Mode = prompty.UsageCumulative
 	var usageErr error
@@ -773,9 +809,6 @@ func parseReasoningEffort(v string) (shared.ReasoningEffort, bool) {
 func applyModelOptions(params *openai.ChatCompletionNewParams, exec *prompty.PromptExecution) error {
 	if exec.ModelOptions == nil {
 		return nil
-	}
-	if exec.ModelOptions.Model != "" {
-		params.Model = shared.ChatModel(exec.ModelOptions.Model) //nolint:unconvert // ChatModel is a distinct type
 	}
 	if exec.ModelOptions.TopP != nil {
 		params.TopP = openai.Float(*exec.ModelOptions.TopP)
@@ -855,4 +888,24 @@ func applyExecutionTools(params *openai.ChatCompletionNewParams, exec *prompty.P
 	}
 
 	return nil
+}
+
+// A constructed SDK value has no source. For decoded responses require the
+// exact JSON integer and reject the SDK's scalar coercions and absent fields.
+func validChoiceSource(source string, count int) bool {
+	if source == "" {
+		return true
+	}
+	raw, err := sourceField(source, "choices")
+	var choices []json.RawMessage
+	if err != nil || !raw.IsValid() || json.Unmarshal(raw, &choices) != nil || choices == nil ||
+		len(choices) != count ||
+		count > 1 {
+		return false
+	}
+	if count == 0 {
+		return true
+	}
+	index, err := sourceField(string(choices[0]), "index")
+	return err == nil && string(index) == "0"
 }

@@ -8,7 +8,7 @@ import (
 
 func TestPartStateNonblankIdentity(t *testing.T) {
 	t.Parallel()
-	for _, field := range []string{"provider", "model", "codec", "valid-family", "valid"} {
+	for _, field := range []string{"provider", "model", "codec", "blank-family", "blank-model-with-family", "valid-family", "valid"} {
 		t.Run(field, func(t *testing.T) {
 			t.Parallel()
 			// Arrange: one canonical part with an independently owned envelope.
@@ -25,7 +25,12 @@ func TestPartStateNonblankIdentity(t *testing.T) {
 				state.Envelope.Scope.ModelFamily = "\t"
 			case "codec":
 				state.Envelope.Codec = " \t"
+			case "blank-family":
+				state.Envelope.Scope.ModelFamily = " "
 			case "valid-family":
+				state.Envelope.Scope.Model = ""
+				state.Envelope.Scope.ModelFamily = "family"
+			case "blank-model-with-family":
 				state.Envelope.Scope.Model = " "
 				state.Envelope.Scope.ModelFamily = "family"
 			}

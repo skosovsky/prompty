@@ -11,7 +11,7 @@ import (
 
 func ExampleNewResponses_reasoningState() {
 	// Offline SDK fixture; the host owns storage and the model-specific profile.
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		writeReasoningResponse(w, responseReasoningFixture)
 	}))
 	defer server.Close()
@@ -27,11 +27,11 @@ func ExampleNewResponses_reasoningState() {
 	}
 	// Preserve required state with the exact assistant content, not summary alone.
 	next := prompty.SimplePrompt("Follow-up question")
-	next.Messages = append([]prompty.ChatMessage{{
-		Role: prompty.RoleAssistant, Content: first.Response.Content,
-		ProviderState:           first.Response.ProviderState,
-		ContinuationUnavailable: first.Response.ContinuationUnavailable,
-	}}, next.Messages...)
+	history, err := first.Response.AssistantMessage()
+	if err != nil {
+		panic(err)
+	}
+	next.Messages = append([]prompty.ChatMessage{history}, next.Messages...)
 	result, err := manager.Create(
 		context.Background(),
 		prompty.RemoteResponseRequest{Execution: next, Store: new(false)},
@@ -39,7 +39,19 @@ func ExampleNewResponses_reasoningState() {
 	if err != nil {
 		panic(err)
 	}
-	fmt.Println(result.Response.Content[1].(prompty.TextPart).Text)
+	answer := result.Response
+	if prompty.ValidateResponseMetadata(answer) != nil || answer.Outcome != prompty.OutcomeCompleted ||
+		len(answer.Content) != 2 {
+		return
+	}
+	if _, ok := answer.Content[0].(prompty.ReasoningPart); !ok {
+		return
+	}
+	text, textErr := prompty.StrictTextFromParts(answer.Content[1:])
+	if textErr != nil {
+		return
+	}
+	fmt.Println(text)
 	// Output:
 	// answer
 }

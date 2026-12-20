@@ -1,0 +1,13 @@
+package consumer
+
+import (
+	_ "github.com/skosovsky/contexty"
+	_ "github.com/skosovsky/evaly"
+	_ "github.com/skosovsky/flowy"
+	_ "github.com/skosovsky/guardy"
+	_ "github.com/skosovsky/metry"
+	_ "github.com/skosovsky/prompty"
+	_ "github.com/skosovsky/ragy"
+	_ "github.com/skosovsky/routery"
+	_ "github.com/skosovsky/toolsy"
+)

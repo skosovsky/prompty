@@ -19,7 +19,7 @@ func TestResponsesActualSDKOrderedMediaInputWithoutFetchOrUpload(t *testing.T) {
 	// Arrange: one native Responses endpoint; referenced URLs must not be fetched locally.
 	var calls atomic.Int32
 	requests := make(chan []byte, 1)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		if r.URL.Path != "/v1/responses" {
 			t.Errorf("unexpected media fetch/upload: %s", r.URL.Path)
@@ -116,7 +116,7 @@ func TestResponsesMediaInvalidMappingOrProfileRejectsBeforeIO(t *testing.T) {
 			t.Parallel()
 			// Arrange: even claimed MIME knowledge cannot invent an unimplemented mapping.
 			var calls atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				calls.Add(1)
 				writeResponseFixture(w, "completed", "answer")
 			}))

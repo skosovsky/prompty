@@ -76,6 +76,9 @@ func schemaFromProvider(t reflect.Type) (map[string]any, bool, error) {
 		provider, ok := instantiateSchemaProvider(candidate)
 		if ok {
 			doc := provider.JSONSchema()
+			if !doc.IsValid() {
+				return nil, true, fmt.Errorf("schema provider %s: %w", t, ErrSchemaUnsupported)
+			}
 			m, err := SchemaDocumentAsMap(doc)
 			if err != nil {
 				return nil, true, fmt.Errorf("schema provider %s: %w", t, err)

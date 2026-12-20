@@ -14,39 +14,52 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [local, published]
+        mode: ${{ fromJSON(github.ref_type == 'tag' && '["local","published"]' || '["local"]') }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           path: prompty
           persist-credentials: false
-      - uses: actions/setup-go@v7.0.0
+      - uses: actions/setup-go@v7.1.0
         with:
           go-version-file: prompty/go.mod
           cache-dependency-path: 'prompty/**/go.sum'
       - name: Install pinned linter
-        run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.14.0
+        run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
       - uses: actions/checkout@v7.0.1
         if: matrix.mode == 'local'
         with:
           repository: skosovsky/toolsy
-          ref: 6ed0a8a6a4e664c25f32397fa63dd6f0a46cba09
+          ref: 8980c53dac9ffabd91b1d00c0c7e5ae5cdab2707
           path: toolsy
           persist-credentials: false
       - uses: actions/checkout@v7.0.1
         if: matrix.mode == 'local'
         with:
           repository: skosovsky/contexty
-          ref: 3ce901169b09b7136b126d9baa98e1875b33fa82
+          ref: d542e863a1844bbe160abbc1587399b208472ef7
           path: contexty
           persist-credentials: false
       - uses: actions/checkout@v7.0.1
         if: matrix.mode == 'local'
         with:
           repository: skosovsky/routery
-          ref: fe61308e030e163195ccdb4d548109a5a4ebdde1
+          ref: fc6a7cbcc9191d73ac11a6e3993d38e493c2b4b0
           path: routery
           persist-credentials: false
+      - name: Test the dispatch bridge from an independent module
+        working-directory: prompty
+        env:
+          RELEASE_REF: ${{ matrix.mode == 'published' && github.ref_name || '' }}
+        run: scripts/verify-dispatch-consumer.sh "$RELEASE_REF"
+      - name: Recover approved activities across processes
+        if: matrix.mode == 'local'
+        working-directory: prompty
+        run: scripts/verify-activity.sh local
+      - name: Verify the original v0.17.3 consumer
+        if: matrix.mode == 'local'
+        working-directory: prompty
+        run: scripts/host_dispatch_checks.sh published --ref v0.17.3 --run --report host-dispatch-original.log
       - name: Check local sources
         if: matrix.mode == 'local'
         working-directory: prompty
@@ -60,7 +73,7 @@ jobs:
         env:
           RELEASE_REF: ${{ github.ref_type == 'tag' && github.ref_name || 'latest' }}
         run: scripts/host_dispatch_checks.sh published --ref "$RELEASE_REF" --run --report host-dispatch-published.log
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
           name: host-dispatch-${{ matrix.mode }}

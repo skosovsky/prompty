@@ -101,7 +101,7 @@ func TestThinkingInterleavingAndToolErrorAreUnsupported(t *testing.T) {
 		// Arrange.
 		execution := prompty.SimplePrompt("fixture").AddMessage(message)
 		// Act.
-		request, err := New().Translate(execution)
+		request, err := New(WithModel("fixture")).Translate(execution)
 		// Assert.
 		require.ErrorIs(t, err, adapter.ErrUnsupportedContentType)
 		require.Nil(t, request)
@@ -147,7 +147,7 @@ func TestInvalidValuesPreserveKnownPartsWithoutStreamFinish(t *testing.T) {
 			response, err := source.ParseResponse(&raw)
 			var frames []*prompty.ResponseChunk
 			var streamError error
-			for frame, streamErr := range source.StreamEvents(t.Context(), &api.ChatRequest{}) {
+			for frame, streamErr := range source.StreamEvents(t.Context(), &api.ChatRequest{Model: "fixture"}) {
 				if frame != nil {
 					frames = append(frames, frame)
 				}

@@ -7,10 +7,11 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
-	sdk "github.com/anthropics/anthropic-sdk-go"
-	"github.com/anthropics/anthropic-sdk-go/option"
-	"github.com/anthropics/anthropic-sdk-go/packages/param"
+	sdk "github.com/anthropics/anthropic-sdk-go/v2"
+	"github.com/anthropics/anthropic-sdk-go/v2/option"
+	"github.com/anthropics/anthropic-sdk-go/v2/packages/param"
 
 	"github.com/skosovsky/prompty"
 	"github.com/skosovsky/prompty/adapter"
@@ -40,7 +41,8 @@ func (b *MessageBatches) validScope(handle prompty.BatchHandle) error {
 	if b.base.client == nil {
 		return adapter.ErrNoClient
 	}
-	if strings.TrimSpace(b.account) == "" || handle.Provider != desc.Name || handle.Endpoint != desc.Endpoint ||
+	if !utf8.ValidString(b.account) || strings.TrimSpace(b.account) == "" || handle.Provider != desc.Name ||
+		handle.Endpoint != desc.Endpoint ||
 		handle.AccountBinding != b.account {
 		return prompty.ErrBatchScope
 	}
@@ -50,9 +52,22 @@ func (b *MessageBatches) validScope(handle prompty.BatchHandle) error {
 	return nil
 }
 
+// Batch capture describes the entire validated operation. Individual
+// selections remain available on the handle and in per-item diagnostics.
+func batchCaptureProfile(handle prompty.BatchHandle) prompty.ProfileIdentity {
+	common := handle.Items[0].Identity
+	for _, binding := range handle.Items[1:] {
+		if binding.Identity != common {
+			common.Model, common.ModelFamily = "", ""
+			break
+		}
+	}
+	return common
+}
+
 func (b *MessageBatches) itemExecution(
 	exec *prompty.PromptExecution,
-	capability string,
+	capability, fallback string,
 ) (*prompty.PromptExecution, error) {
 	if err := adapter.ValidateExecution(exec); err != nil {
 		return nil, err
@@ -60,7 +75,7 @@ func (b *MessageBatches) itemExecution(
 	if b.base.client == nil {
 		return nil, adapter.ErrNoClient
 	}
-	if strings.TrimSpace(b.account) == "" {
+	if !utf8.ValidString(b.account) || strings.TrimSpace(b.account) == "" {
 		return nil, prompty.ErrBatchScope
 	}
 	working := exec.Clone()
@@ -75,7 +90,7 @@ func (b *MessageBatches) itemExecution(
 		}
 	}
 	if working.ModelOptions.Model == "" {
-		working.ModelOptions.Model = b.base.defaultModel
+		working.ModelOptions.Model = fallback
 	}
 	working.Requirements.Capabilities = append(working.Requirements.Capabilities, capability)
 	return working, nil
@@ -100,6 +115,7 @@ func (b *MessageBatches) Submit(ctx context.Context, input prompty.BatchSubmitRe
 	}
 	result := new(prompty.BatchResult)
 	seen := make(map[string]bool)
+	families := make(map[string]string)
 	type canonicalItem struct {
 		Binding   prompty.BatchItemBinding
 		Execution prompty.PromptExecutionWire
@@ -107,18 +123,14 @@ func (b *MessageBatches) Submit(ctx context.Context, input prompty.BatchSubmitRe
 	var canonical []canonicalItem
 	var originals []*prompty.PromptExecution
 	for _, item := range input.Items {
-		if !batchCallerID.MatchString(item.ID) || seen[item.ID] || strings.TrimSpace(item.AttemptID) == "" ||
-			item.ParentAttemptID == item.AttemptID || (item.ParentAttemptID != "" && strings.TrimSpace(item.ParentAttemptID) == "") {
+		if seen[item.ID] || !validMessageBatchIDs(item) {
 			return nil, prompty.ErrBatch
 		}
 		seen[item.ID] = true
 		if item.OriginalID == "" {
 			item.OriginalID = item.ID
 		}
-		if strings.TrimSpace(item.OriginalID) == "" {
-			return nil, prompty.ErrBatch
-		}
-		exec, err := b.itemExecution(item.Execution, prompty.CapabilityBatchSubmit)
+		exec, err := b.itemExecution(item.Execution, prompty.CapabilityBatchSubmit, b.base.defaultModel)
 		if err != nil {
 			return nil, err
 		}
@@ -126,6 +138,11 @@ func (b *MessageBatches) Submit(ctx context.Context, input prompty.BatchSubmitRe
 		if err != nil {
 			return nil, err
 		}
+		identity := prepared.Diagnostics.Profile
+		if family, ok := families[identity.Model]; ok && family != identity.ModelFamily {
+			return nil, prompty.ErrBatchScope
+		}
+		families[identity.Model] = identity.ModelFamily
 		if prepared.Request.MaxTokens < 1 {
 			return nil, prompty.ErrBatch
 		}
@@ -154,8 +171,8 @@ func (b *MessageBatches) Submit(ctx context.Context, input prompty.BatchSubmitRe
 	}
 	capture, err := adapter.NewBatchCapture(
 		"anthropic.batch.submit",
-		"github.com/anthropics/anthropic-sdk-go",
-		handle.Items[0].Identity,
+		"github.com/anthropics/anthropic-sdk-go/v2",
+		batchCaptureProfile(handle),
 		input.Options,
 	)
 	if err != nil {
@@ -178,7 +195,7 @@ func (b *MessageBatches) Submit(ctx context.Context, input prompty.BatchSubmitRe
 	raw, callErr := b.base.client.Messages.Batches.New(
 		ctx,
 		params,
-		option.WithMaxRetries(0),
+		option.WithMaxRetries(0), option.WithHeader("Anthropic-Version", messagesVersion),
 		option.WithMiddleware(source.observe),
 	)
 	if raw != nil {
@@ -259,6 +276,9 @@ func (b *MessageBatches) observe(
 	if err != nil {
 		return nil, err
 	}
+	if !cancel {
+		handle.Status, handle.ProviderStatus = prompty.BatchUnknown, ""
+	}
 	result := &prompty.BatchResult{
 		Items: nil,
 		Completeness: prompty.BatchCompleteness{
@@ -276,8 +296,8 @@ func (b *MessageBatches) observe(
 	}
 	capture, err := adapter.NewBatchCapture(
 		operation,
-		"github.com/anthropics/anthropic-sdk-go",
-		handle.Items[0].Identity,
+		"github.com/anthropics/anthropic-sdk-go/v2",
+		batchCaptureProfile(handle),
 		selected,
 	)
 	if err != nil {
@@ -298,13 +318,18 @@ func (b *MessageBatches) observe(
 			ctx,
 			handle.ProviderID,
 			params,
-			option.WithMaxRetries(0),
+			option.WithMaxRetries(0), option.WithHeader("Anthropic-Version", messagesVersion),
 			option.WithMiddleware(source.observe),
 		)
 	} else {
 		var params sdk.MessageBatchGetParams
 		raw, err = b.base.client.Messages.Batches.Get(
-			ctx, handle.ProviderID, params, option.WithMaxRetries(0), option.WithMiddleware(source.observe),
+			ctx,
+			handle.ProviderID,
+			params,
+			option.WithMaxRetries(0),
+			option.WithHeader("Anthropic-Version", messagesVersion),
+			option.WithMiddleware(source.observe),
 		)
 	}
 	if raw != nil {
@@ -316,7 +341,7 @@ func (b *MessageBatches) observe(
 		case cancel && batchMutationRejected(source.status):
 			err = prompty.ErrBatchRejected
 		case cancel && source.status != http.StatusNotFound && source.status != http.StatusGone:
-			handle.Status = prompty.BatchUnknown
+			handle.Status, handle.ProviderStatus = prompty.BatchUnknown, ""
 			err = prompty.ErrBatchUnknown
 		default:
 			err = prompty.ErrBatchUnavailable
@@ -324,9 +349,6 @@ func (b *MessageBatches) observe(
 		return capture.Finish(ctx, result, errors.Join(err, ctx.Err(), providerErr))
 	}
 	err = parseBatchHandle(raw, &handle)
-	if cancel && errors.Is(err, prompty.ErrBatchUnknown) {
-		handle.Status = prompty.BatchUnknown
-	}
 	return capture.Finish(ctx, result, errors.Join(err, providerErr))
 }
 
@@ -340,4 +362,18 @@ func batchMutationRejected(status int) bool {
 	default:
 		return false
 	}
+}
+
+func validMessageBatchIDs(item prompty.BatchItem) bool {
+	if !batchCallerID.MatchString(item.ID) || item.AttemptID == item.ParentAttemptID ||
+		strings.TrimSpace(item.AttemptID) == "" ||
+		!utf8.ValidString(item.AttemptID) {
+		return false
+	}
+	for _, id := range []string{item.OriginalID, item.ParentAttemptID} {
+		if id != "" && (!utf8.ValidString(id) || strings.TrimSpace(id) == "") {
+			return false
+		}
+	}
+	return true
 }

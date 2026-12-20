@@ -16,7 +16,7 @@ func TestResponsesOperationsDoNotRequireGenerationOptions(t *testing.T) {
 	t.Parallel()
 	// Arrange: profile generation requires max_tokens, but Get/Cancel send no options.
 	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		calls.Add(1)
 		writeResponseFixture(w, "completed", "accepted output")
 	}))

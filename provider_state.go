@@ -78,16 +78,16 @@ func cloneMessageAnnotations(annotations []MessageAnnotation) []MessageAnnotatio
 // ValidateMessageAnnotations validates the envelope, not provider payloads.
 func ValidateMessageAnnotations(annotations []MessageAnnotation) error {
 	for _, annotation := range annotations {
-		if strings.TrimSpace(annotation.Kind) == "" || !json.Valid(annotation.Value) {
+		if !validBindingText(annotation.Kind) || !json.Valid(annotation.Value) {
 			return fmt.Errorf("%w: invalid message annotation", ErrProviderState)
 		}
 		if annotation.Required && annotation.Scope == nil {
 			return fmt.Errorf("%w: required message annotation has no scope", ErrProviderState)
 		}
 		if scope := annotation.Scope; scope != nil {
-			if ValidateEndpointIdentity(scope.Endpoint) != nil || strings.TrimSpace(scope.Provider) == "" ||
+			if ValidateEndpointIdentity(scope.Endpoint) != nil || !validBindingText(scope.Provider) ||
 				strings.TrimSpace(scope.Endpoint) == "" ||
-				(strings.TrimSpace(scope.Model) == "" && strings.TrimSpace(scope.ModelFamily) == "") {
+				!validModelScope(*scope) {
 				return fmt.Errorf("%w: invalid message annotation scope", ErrProviderState)
 			}
 		}
@@ -127,15 +127,15 @@ func ValidatePartAssociations(parts []ContentPart, states []PartState, annotatio
 		if err := ValidateEndpointIdentity(envelope.Scope.Endpoint); err != nil {
 			return fmt.Errorf("%w: invalid endpoint identity", ErrProviderState)
 		}
-		if envelope.Format != ProviderStateFormat || strings.TrimSpace(envelope.Scope.Provider) == "" ||
+		if envelope.Format != ProviderStateFormat || !validBindingText(envelope.Scope.Provider) ||
 			strings.TrimSpace(envelope.Scope.Endpoint) == "" ||
-			(strings.TrimSpace(envelope.Scope.Model) == "" && strings.TrimSpace(envelope.Scope.ModelFamily) == "") ||
-			strings.TrimSpace(envelope.Codec) == "" || len(envelope.Payload) == 0 {
+			!validModelScope(envelope.Scope) ||
+			!validBindingText(envelope.Codec) || len(envelope.Payload) == 0 {
 			return fmt.Errorf("%w: envelope format/scope/codec/payload", ErrProviderState)
 		}
 	}
 	for _, annotation := range annotations {
-		if annotation.PartIndex < 0 || annotation.PartIndex >= len(parts) || strings.TrimSpace(annotation.Kind) == "" ||
+		if annotation.PartIndex < 0 || annotation.PartIndex >= len(parts) || !validBindingText(annotation.Kind) ||
 			!json.Valid(annotation.Value) {
 			return fmt.Errorf("%w: invalid annotation association/value", ErrProviderState)
 		}
@@ -183,6 +183,9 @@ func validateAnnotationDestination(annotations []MessageAnnotation, destination 
 }
 
 func stateModelMatches(scope, destination ProfileIdentity) bool {
+	if !validModelScope(scope) || !validModelScope(destination) {
+		return false
+	}
 	if scope.ModelFamily != "" {
 		return scope.ModelFamily == destination.ModelFamily
 	}

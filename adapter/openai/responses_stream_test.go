@@ -77,7 +77,7 @@ func TestResponsesCreateStreamActualSDKMixedAndPrematureEOF(t *testing.T) {
 			// Arrange: mixed native output and interleaved text/function fragments.
 			var calls atomic.Int32
 			requests := make(chan []byte, 1)
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 				calls.Add(1)
 				body, _ := io.ReadAll(request.Body)
 				requests <- body

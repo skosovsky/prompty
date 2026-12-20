@@ -34,7 +34,7 @@ func TestResponsesReasoningActualSDKWireAndStatelessContinuation(t *testing.T) {
 	t.Parallel()
 	// Arrange.
 	requests := make(chan []byte, 2)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		body, _ := io.ReadAll(request.Body)
 		requests <- body
 		writeReasoningResponse(w, responseReasoningFixture)
@@ -52,9 +52,8 @@ func TestResponsesReasoningActualSDKWireAndStatelessContinuation(t *testing.T) {
 	require.NoError(t, err)
 	restored, err := prompty.DecodeResponseJSON(encoded)
 	require.NoError(t, err)
-	message := prompty.ChatMessage{
-		Role: prompty.RoleAssistant, Content: restored.Content, ProviderState: restored.ProviderState,
-	}
+	message, err := restored.AssistantMessage()
+	require.NoError(t, err)
 	next := prompty.SimplePrompt("next")
 	next.Messages = append([]prompty.ChatMessage{message}, next.Messages...)
 	_, err = adp.Create(t.Context(), prompty.RemoteResponseRequest{Execution: next, Store: new(false)})
@@ -120,7 +119,7 @@ func TestResponsesReasoningReceivedShapeAndMissingState(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			// Arrange.
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				writeReasoningResponse(w, test.item)
 			}))
 			defer server.Close()
@@ -137,7 +136,7 @@ func TestResponsesReasoningReceivedShapeAndMissingState(t *testing.T) {
 				require.NoError(t, err)
 			}
 			require.NotNil(t, result.Handle)
-			require.Equal(t, test.unavailable, result.Response.ContinuationUnavailable)
+			require.Equal(t, test.unavailable || test.incomplete, result.Response.ContinuationUnavailable)
 			require.Equal(t, test.state, len(result.Response.ProviderState) == 1)
 			if test.incomplete {
 				require.Equal(t, prompty.OutcomeIncomplete, result.Response.Outcome)
@@ -160,7 +159,7 @@ func TestResponsesReasoningContinuationRejectsBeforeIO(t *testing.T) {
 	t.Parallel()
 	// Arrange.
 	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		calls.Add(1)
 		writeResponseFixture(w, "completed", "should not run")
 	}))
@@ -226,7 +225,7 @@ func TestResponsesReasoningContinuationRejectsBeforeIO(t *testing.T) {
 func TestResponsesReasoningOriginalSchemaAndGet(t *testing.T) {
 	t.Parallel()
 	// Arrange: summary is not a JSON answer; only native output_text is validated.
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(
 			w,
@@ -276,7 +275,7 @@ func TestResponsesReasoningOriginalSchemaAndGet(t *testing.T) {
 func TestResponsesReasoningFailureRetainsEarlierText(t *testing.T) {
 	t.Parallel()
 	// Arrange: malformed reasoning follows already observed canonical output.
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(
 			w,

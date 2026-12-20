@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/anthropics/anthropic-sdk-go"
+	"github.com/anthropics/anthropic-sdk-go/v2"
 
 	"github.com/skosovsky/prompty"
 	"github.com/skosovsky/prompty/adapter"
@@ -21,7 +21,7 @@ func TestMain(m *testing.M) {
 }
 
 func ExampleAdapter_Translate() {
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{
@@ -31,13 +31,13 @@ func ExampleAdapter_Translate() {
 		},
 	}
 	params, _ := a.Translate(exec)
-	fmt.Println(params.Messages[0].Content[0].OfText.Text)
+	fmt.Println(params.Messages[0].OfUser.Content[0].OfText.Text)
 	// Output: Hello
 }
 
 func TestTranslate_TextOnly(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{
@@ -50,16 +50,16 @@ func TestTranslate_TextOnly(t *testing.T) {
 	params, err := a.Translate(exec)
 	require.NoError(t, err)
 	require.Len(t, params.Messages, 1)
-	require.Len(t, params.Messages[0].Content, 1)
-	assert.NotNil(t, params.Messages[0].Content[0].OfText)
-	assert.Equal(t, "Hello", params.Messages[0].Content[0].OfText.Text)
+	require.Len(t, params.Messages[0].OfUser.Content, 1)
+	assert.NotNil(t, params.Messages[0].OfUser.Content[0].OfText)
+	assert.Equal(t, "Hello", params.Messages[0].OfUser.Content[0].OfText.Text)
 	assert.Equal(t, defaultMaxTokens, params.MaxTokens)
 	assert.Equal(t, before.Messages, exec.Messages)
 }
 
 func TestTranslate_DoesNotMutatePromptExecution(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{Role: prompty.RoleSystem, Content: []prompty.ContentPart{prompty.TextPart{Text: "A"}}},
@@ -75,7 +75,7 @@ func TestTranslate_DoesNotMutatePromptExecution(t *testing.T) {
 
 func TestTranslate_SystemMessage(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{
@@ -94,7 +94,7 @@ func TestTranslate_SystemMessage(t *testing.T) {
 
 func TestTranslate_ToolResult(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{Role: prompty.RoleTool, Content: []prompty.ContentPart{
@@ -110,15 +110,15 @@ func TestTranslate_ToolResult(t *testing.T) {
 	params, err := a.Translate(exec)
 	require.NoError(t, err)
 	require.Len(t, params.Messages, 1)
-	assert.Equal(t, anthropic.MessageParamRoleUser, params.Messages[0].Role)
-	require.Len(t, params.Messages[0].Content, 1)
-	assert.NotNil(t, params.Messages[0].Content[0].OfToolResult)
-	assert.Equal(t, "call_1", params.Messages[0].Content[0].OfToolResult.ToolUseID)
+	require.NotNil(t, params.Messages[0].OfUser)
+	require.Len(t, params.Messages[0].OfUser.Content, 1)
+	assert.NotNil(t, params.Messages[0].OfUser.Content[0].OfToolResult)
+	assert.Equal(t, "call_1", params.Messages[0].OfUser.Content[0].OfToolResult.ToolUseID)
 }
 
 func TestTranslate_BatchedToolResults(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{Role: prompty.RoleTool, Content: []prompty.ContentPart{
@@ -140,17 +140,22 @@ func TestTranslate_BatchedToolResults(t *testing.T) {
 	params, err := a.Translate(exec)
 	require.NoError(t, err)
 	require.Len(t, params.Messages, 1)
-	assert.Equal(t, anthropic.MessageParamRoleUser, params.Messages[0].Role)
-	require.Len(t, params.Messages[0].Content, 2)
-	require.NotNil(t, params.Messages[0].Content[0].OfToolResult)
-	require.NotNil(t, params.Messages[0].Content[1].OfToolResult)
-	assert.Equal(t, "call_1", params.Messages[0].Content[0].OfToolResult.ToolUseID)
-	assert.Equal(t, "call_2", params.Messages[0].Content[1].OfToolResult.ToolUseID)
+	require.NotNil(t, params.Messages[0].OfUser)
+	require.Len(t, params.Messages[0].OfUser.Content, 2)
+	require.NotNil(t, params.Messages[0].OfUser.Content[0].OfToolResult)
+	require.NotNil(t, params.Messages[0].OfUser.Content[1].OfToolResult)
+	assert.Equal(t, "call_1", params.Messages[0].OfUser.Content[0].OfToolResult.ToolUseID)
+	assert.Equal(t, "call_2", params.Messages[0].OfUser.Content[1].OfToolResult.ToolUseID)
+	data, err := json.Marshal(params.Messages[0])
+	require.NoError(t, err)
+	require.Contains(t, string(data), `"is_error":true`)
+	require.True(t, params.Messages[0].OfUser.Content[1].OfToolResult.IsError.Value)
+	require.False(t, params.Messages[0].OfUser.Content[0].OfToolResult.IsError.Value)
 }
 
 func TestTranslate_ToolResult_WithMediaPart_PassThrough(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{Role: prompty.RoleTool, Content: []prompty.ContentPart{
@@ -173,8 +178,8 @@ func TestTranslate_ToolResult_WithMediaPart_PassThrough(t *testing.T) {
 	params, err := a.Translate(exec)
 	require.NoError(t, err)
 	require.Len(t, params.Messages, 1)
-	require.Len(t, params.Messages[0].Content, 1)
-	toolResult := params.Messages[0].Content[0].OfToolResult
+	require.Len(t, params.Messages[0].OfUser.Content, 1)
+	toolResult := params.Messages[0].OfUser.Content[0].OfToolResult
 	require.NotNil(t, toolResult)
 	require.Len(t, toolResult.Content, 2)
 	assert.NotNil(t, toolResult.Content[0].OfText)
@@ -183,7 +188,7 @@ func TestTranslate_ToolResult_WithMediaPart_PassThrough(t *testing.T) {
 
 func TestTranslate_CacheControlOnMessage(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{
@@ -205,47 +210,42 @@ func TestTranslate_CacheControlOnMessage(t *testing.T) {
 
 func TestTranslate_ModelOptions(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{Role: prompty.RoleUser, Content: []prompty.ContentPart{prompty.TextPart{Text: "Hi"}}},
 		},
 		ModelOptions: &prompty.ModelOptions{
-			MaxTokens:   new(int64(500)),
-			Temperature: new(0.3),
+			MaxTokens: new(int64(500)),
 		},
 	}
 	params, err := a.Translate(exec)
 	require.NoError(t, err)
 	assert.Equal(t, int64(500), params.MaxTokens)
-	assert.True(t, params.Temperature.Valid())
-	assert.InDelta(t, 0.3, params.Temperature.Value, 1e-9)
 }
 
 func TestTranslate_ProviderSettingsMapping(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{Role: prompty.RoleUser, Content: []prompty.ContentPart{prompty.TextPart{Text: "Hi"}}},
 		},
 		ModelOptions: &prompty.ModelOptions{
 			ProviderSettings: prompty.MustJSONDocumentFromMap(map[string]any{
-				"top_k":          3,
+
 				"stop_sequences": []any{"STOP", "END"},
 			}),
 		},
 	}
 	params, err := a.Translate(exec)
 	require.NoError(t, err)
-	assert.True(t, params.TopK.Valid())
-	assert.Equal(t, int64(3), params.TopK.Value)
 	assert.Equal(t, []string{"STOP", "END"}, params.StopSequences)
 }
 
 func TestTranslate_ProviderSettingsMapping_RejectsInvalidValues(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{Role: prompty.RoleUser, Content: []prompty.ContentPart{prompty.TextPart{Text: "Hi"}}},
@@ -264,14 +264,14 @@ func TestTranslate_ProviderSettingsMapping_RejectsInvalidValues(t *testing.T) {
 
 func TestTranslate_ProviderSettingsMapping_RejectsUnknownKey(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{Role: prompty.RoleUser, Content: []prompty.ContentPart{prompty.TextPart{Text: "Hi"}}},
 		},
 		ModelOptions: &prompty.ModelOptions{
 			ProviderSettings: prompty.MustJSONDocumentFromMap(map[string]any{
-				"top_k":           5,
+
 				"extra_anthropic": true,
 			}),
 		},
@@ -283,7 +283,7 @@ func TestTranslate_ProviderSettingsMapping_RejectsUnknownKey(t *testing.T) {
 
 func TestTranslate_NilExecution(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	_, err := a.Translate(nil)
 	require.Error(t, err)
 	assert.ErrorIs(t, err, adapter.ErrNilExecution)
@@ -291,7 +291,7 @@ func TestTranslate_NilExecution(t *testing.T) {
 
 func TestTranslate_WithTools(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{
@@ -326,7 +326,7 @@ func TestTranslate_WithTools(t *testing.T) {
 
 func TestTranslate_WithForcedToolChoice(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{
@@ -347,7 +347,7 @@ func TestTranslate_WithForcedToolChoice(t *testing.T) {
 
 func TestTranslate_ForcedToolNotDeclared_ReturnsError(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	_, err := a.Translate(&prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{
@@ -381,7 +381,7 @@ func TestToolSchemaFromParameters_RequiredAsStringSlice(t *testing.T) {
 
 func TestTranslate_ImagePartData(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{Role: prompty.RoleUser, Content: []prompty.ContentPart{
@@ -396,13 +396,13 @@ func TestTranslate_ImagePartData(t *testing.T) {
 	params, err := a.Translate(exec)
 	require.NoError(t, err)
 	require.Len(t, params.Messages, 1)
-	require.Len(t, params.Messages[0].Content, 1)
-	assert.NotNil(t, params.Messages[0].Content[0].OfImage)
+	require.Len(t, params.Messages[0].OfUser.Content, 1)
+	assert.NotNil(t, params.Messages[0].OfUser.Content[0].OfImage)
 }
 
 func TestTranslate_ImagePartURLWithoutData(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{Role: prompty.RoleUser, Content: []prompty.ContentPart{
@@ -417,8 +417,8 @@ func TestTranslate_ImagePartURLWithoutData(t *testing.T) {
 	params, err := a.Translate(exec)
 	require.NoError(t, err)
 	require.Len(t, params.Messages, 1)
-	require.Len(t, params.Messages[0].Content, 1)
-	img := params.Messages[0].Content[0].OfImage
+	require.Len(t, params.Messages[0].OfUser.Content, 1)
+	img := params.Messages[0].OfUser.Content[0].OfImage
 	require.NotNil(t, img)
 	sourceType := img.Source.GetType()
 	require.NotNil(t, sourceType)
@@ -430,7 +430,7 @@ func TestTranslate_ImagePartURLWithoutData(t *testing.T) {
 
 func TestTranslate_ImagePartDataTakesPrecedenceOverURL(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{Role: prompty.RoleUser, Content: []prompty.ContentPart{
@@ -446,13 +446,13 @@ func TestTranslate_ImagePartDataTakesPrecedenceOverURL(t *testing.T) {
 	params, err := a.Translate(exec)
 	require.NoError(t, err)
 	require.Len(t, params.Messages, 1)
-	require.Len(t, params.Messages[0].Content, 1)
-	assert.NotNil(t, params.Messages[0].Content[0].OfImage)
+	require.Len(t, params.Messages[0].OfUser.Content, 1)
+	assert.NotNil(t, params.Messages[0].OfUser.Content[0].OfImage)
 }
 
 func TestTranslate_PDFPartData(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{Role: prompty.RoleUser, Content: []prompty.ContentPart{
@@ -467,8 +467,8 @@ func TestTranslate_PDFPartData(t *testing.T) {
 	params, err := a.Translate(exec)
 	require.NoError(t, err)
 	require.Len(t, params.Messages, 1)
-	require.Len(t, params.Messages[0].Content, 1)
-	doc := params.Messages[0].Content[0].OfDocument
+	require.Len(t, params.Messages[0].OfUser.Content, 1)
+	doc := params.Messages[0].OfUser.Content[0].OfDocument
 	require.NotNil(t, doc)
 	mediaType := doc.Source.GetMediaType()
 	require.NotNil(t, mediaType)
@@ -483,7 +483,7 @@ func TestTranslate_PDFPartData(t *testing.T) {
 
 func TestTranslate_PDFPartData_WithMessageCacheControlSetsCacheControl(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{
@@ -502,8 +502,8 @@ func TestTranslate_PDFPartData_WithMessageCacheControlSetsCacheControl(t *testin
 	params, err := a.Translate(exec)
 	require.NoError(t, err)
 	require.Len(t, params.Messages, 1)
-	require.Len(t, params.Messages[0].Content, 1)
-	doc := params.Messages[0].Content[0].OfDocument
+	require.Len(t, params.Messages[0].OfUser.Content, 1)
+	doc := params.Messages[0].OfUser.Content[0].OfDocument
 	require.NotNil(t, doc)
 	require.NotNil(t, doc.CacheControl)
 	assert.Equal(t, "ephemeral", string(doc.CacheControl.Type))
@@ -511,7 +511,7 @@ func TestTranslate_PDFPartData_WithMessageCacheControlSetsCacheControl(t *testin
 
 func TestTranslate_PDFPartData_WithPartCacheControlOverridesMessage(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{
@@ -531,8 +531,8 @@ func TestTranslate_PDFPartData_WithPartCacheControlOverridesMessage(t *testing.T
 	params, err := a.Translate(exec)
 	require.NoError(t, err)
 	require.Len(t, params.Messages, 1)
-	require.Len(t, params.Messages[0].Content, 1)
-	doc := params.Messages[0].Content[0].OfDocument
+	require.Len(t, params.Messages[0].OfUser.Content, 1)
+	doc := params.Messages[0].OfUser.Content[0].OfDocument
 	require.NotNil(t, doc)
 	require.NotNil(t, doc.CacheControl)
 	assert.Equal(t, "ephemeral", string(doc.CacheControl.Type))
@@ -540,7 +540,7 @@ func TestTranslate_PDFPartData_WithPartCacheControlOverridesMessage(t *testing.T
 
 func TestTranslate_PDFPartURLWithoutData(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{Role: prompty.RoleUser, Content: []prompty.ContentPart{
@@ -555,8 +555,8 @@ func TestTranslate_PDFPartURLWithoutData(t *testing.T) {
 	params, err := a.Translate(exec)
 	require.NoError(t, err)
 	require.Len(t, params.Messages, 1)
-	require.Len(t, params.Messages[0].Content, 1)
-	doc := params.Messages[0].Content[0].OfDocument
+	require.Len(t, params.Messages[0].OfUser.Content, 1)
+	doc := params.Messages[0].OfUser.Content[0].OfDocument
 	require.NotNil(t, doc)
 	sourceType := doc.Source.GetType()
 	require.NotNil(t, sourceType)
@@ -568,7 +568,7 @@ func TestTranslate_PDFPartURLWithoutData(t *testing.T) {
 
 func TestTranslate_DocumentPartTextPlainPassThrough(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{Role: prompty.RoleUser, Content: []prompty.ContentPart{
@@ -583,8 +583,8 @@ func TestTranslate_DocumentPartTextPlainPassThrough(t *testing.T) {
 	params, err := a.Translate(exec)
 	require.NoError(t, err)
 	require.Len(t, params.Messages, 1)
-	require.Len(t, params.Messages[0].Content, 1)
-	doc := params.Messages[0].Content[0].OfDocument
+	require.Len(t, params.Messages[0].OfUser.Content, 1)
+	doc := params.Messages[0].OfUser.Content[0].OfDocument
 	require.NotNil(t, doc)
 	mediaType := doc.Source.GetMediaType()
 	require.NotNil(t, mediaType)
@@ -593,7 +593,7 @@ func TestTranslate_DocumentPartTextPlainPassThrough(t *testing.T) {
 
 func TestTranslate_DocumentPartUnsupportedMIMERejected(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{Role: prompty.RoleUser, Content: []prompty.ContentPart{
@@ -613,7 +613,7 @@ func TestTranslate_DocumentPartUnsupportedMIMERejected(t *testing.T) {
 
 func TestTranslate_MediaPartDataWithoutMIMETypeRejected(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{Role: prompty.RoleUser, Content: []prompty.ContentPart{
@@ -629,7 +629,7 @@ func TestTranslate_MediaPartDataWithoutMIMETypeRejected(t *testing.T) {
 
 func TestTranslate_MediaPartURLWithoutMIMETypeRejected(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{Role: prompty.RoleUser, Content: []prompty.ContentPart{
@@ -645,7 +645,7 @@ func TestTranslate_MediaPartURLWithoutMIMETypeRejected(t *testing.T) {
 
 func TestTranslate_RequiredUnmappedCacheControl_ReturnsError(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{
@@ -664,7 +664,7 @@ func TestTranslate_RequiredUnmappedCacheControl_ReturnsError(t *testing.T) {
 
 func TestTranslate_AssistantToolCalls(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{Role: prompty.RoleAssistant, Content: []prompty.ContentPart{
@@ -676,16 +676,16 @@ func TestTranslate_AssistantToolCalls(t *testing.T) {
 	params, err := a.Translate(exec)
 	require.NoError(t, err)
 	require.Len(t, params.Messages, 1)
-	require.Len(t, params.Messages[0].Content, 2)
-	assert.NotNil(t, params.Messages[0].Content[0].OfText)
-	assert.NotNil(t, params.Messages[0].Content[1].OfToolUse)
-	assert.Equal(t, "call_1", params.Messages[0].Content[1].OfToolUse.ID)
-	assert.Equal(t, "get_weather", params.Messages[0].Content[1].OfToolUse.Name)
+	require.Len(t, params.Messages[0].OfAssistant.Content, 2)
+	assert.NotNil(t, params.Messages[0].OfAssistant.Content[0].OfText)
+	assert.NotNil(t, params.Messages[0].OfAssistant.Content[1].OfToolUse)
+	assert.Equal(t, "call_1", params.Messages[0].OfAssistant.Content[1].OfToolUse.ID)
+	assert.Equal(t, "get_weather", params.Messages[0].OfAssistant.Content[1].OfToolUse.Name)
 }
 
 func TestTranslate_AssistantToolCall_RejectsArgsChunkWithoutGlue(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{Role: prompty.RoleAssistant, Content: []prompty.ContentPart{
@@ -700,7 +700,7 @@ func TestTranslate_AssistantToolCall_RejectsArgsChunkWithoutGlue(t *testing.T) {
 
 func TestTranslate_UnsupportedRole(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{Role: "unknown_role", Content: []prompty.ContentPart{prompty.TextPart{Text: "Hi"}}},
@@ -713,7 +713,7 @@ func TestTranslate_UnsupportedRole(t *testing.T) {
 
 func TestTranslate_StopSequences(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{Role: prompty.RoleUser, Content: []prompty.ContentPart{prompty.TextPart{Text: "Hi"}}},
@@ -906,7 +906,7 @@ func TestUsageFromAnthropic_MapsBreakdownFields(t *testing.T) {
 
 func TestTranslate_InvalidToolCallArgs(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{Role: prompty.RoleAssistant, Content: []prompty.ContentPart{
@@ -921,7 +921,7 @@ func TestTranslate_InvalidToolCallArgs(t *testing.T) {
 
 func TestTranslate_ToolsWithResponseFormat_NativeFieldsCoexist(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{Role: prompty.RoleUser, Content: []prompty.ContentPart{prompty.TextPart{Text: "Hi"}}},
@@ -950,7 +950,7 @@ func TestTranslate_ToolsWithResponseFormat_NativeFieldsCoexist(t *testing.T) {
 
 func TestTranslate_ResponseFormat_UsesNativeOutputConfig(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{Role: prompty.RoleUser, Content: []prompty.ContentPart{prompty.TextPart{Text: "Hi"}}},
@@ -982,7 +982,7 @@ func TestTranslate_ResponseFormat_UsesNativeOutputConfig(t *testing.T) {
 
 func TestTranslate_ResponseFormat_PassesFullSchemaWithAdditionalProperties(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{Role: prompty.RoleUser, Content: []prompty.ContentPart{prompty.TextPart{Text: "Hi"}}},
@@ -1005,4 +1005,25 @@ func TestTranslate_ResponseFormat_PassesFullSchemaWithAdditionalProperties(t *te
 	assert.Equal(t, []any{"x"}, schema["required"])
 	assert.Equal(t, false, schema["additionalProperties"])
 	assert.Equal(t, "Strict output schema", schema["description"])
+}
+func TestMessagesRejectsRemovedSamplingOptions(t *testing.T) {
+	t.Parallel()
+	for _, key := range []string{"temperature", "top_p", "top_k"} {
+		// Arrange
+		provider := New(WithModel("fixture"))
+		exec := prompty.SimplePrompt("fixture")
+		exec.ModelOptions = new(prompty.ModelOptions)
+		switch key {
+		case "temperature":
+			exec.ModelOptions.Temperature = new(0.3)
+		case "top_p":
+			exec.ModelOptions.TopP = new(0.8)
+		case "top_k":
+			exec.ModelOptions.ProviderSettings = prompty.MustJSONDocumentFromMap(map[string]any{key: 3})
+		}
+		// Act
+		_, err := provider.Translate(exec)
+		// Assert
+		require.ErrorIs(t, err, adapter.ErrInvalidProviderSettings)
+	}
 }

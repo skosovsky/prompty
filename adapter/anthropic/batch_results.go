@@ -3,13 +3,15 @@ package anthropic
 import (
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"io"
 	"math"
 	"net/http"
 
-	sdk "github.com/anthropics/anthropic-sdk-go"
-	"github.com/anthropics/anthropic-sdk-go/option"
+	sdk "github.com/anthropics/anthropic-sdk-go/v2"
+	"github.com/anthropics/anthropic-sdk-go/v2/option"
+	"github.com/anthropics/anthropic-sdk-go/v2/shared"
 
 	"github.com/skosovsky/prompty"
 	"github.com/skosovsky/prompty/adapter"
@@ -89,7 +91,7 @@ func (b *MessageBatches) resultBindings(
 		if exec == nil {
 			return nil, prompty.ErrBatchScope
 		}
-		working, err := b.itemExecution(exec, prompty.CapabilityBatchResults)
+		working, err := b.itemExecution(exec, prompty.CapabilityBatchResults, binding.Identity.Model)
 		if err != nil {
 			return nil, err
 		}
@@ -158,8 +160,8 @@ func (b *MessageBatches) Results(
 	}
 	capture, err := adapter.NewBatchCapture(
 		"anthropic.batch.results",
-		"github.com/anthropics/anthropic-sdk-go",
-		handle.Items[0].Identity,
+		"github.com/anthropics/anthropic-sdk-go/v2",
+		batchCaptureProfile(handle),
 		options.Options,
 	)
 	if err != nil {
@@ -178,7 +180,7 @@ func (b *MessageBatches) Results(
 		ctx,
 		handle.ProviderID,
 		params,
-		option.WithMaxRetries(0),
+		option.WithMaxRetries(0), option.WithHeader("Anthropic-Version", messagesVersion),
 		option.WithMiddleware(source.observe),
 	)
 	if err = stream.Err(); err != nil {
@@ -196,9 +198,11 @@ func (b *MessageBatches) Results(
 	var readErr error
 	for stream.Next() {
 		record := stream.Current()
-		line := []byte(record.RawJSON())
+		// Reject ambiguous framing here. Validate Unicode per message so a
+		// malformed model cannot erase other items or their usage evidence.
+		line := json.RawMessage(record.RawJSON())
 		consumed += int64(len(line))
-		if len(line) > lineLimit || consumed > totalLimit || !uniqueSyntheticJSON(line) {
+		if len(line) > lineLimit || consumed > totalLimit || !line.IsValid(jsontext.AllowInvalidUTF8(true)) {
 			readErr = prompty.ErrBatchResults
 			break
 		}
@@ -231,7 +235,7 @@ func (b *MessageBatches) Results(
 	return capture.Finish(ctx, result, errors.Join(readErr, ctx.Err(), providerErr))
 }
 
-//nolint:funlen,gocognit // Ordered provider protocol checks preserve capture, partial-result and terminal-state semantics.
+//nolint:gocognit // Ordered provider protocol checks preserve capture, partial-result and terminal-state semantics.
 func (b *MessageBatches) parseResult(
 	raw []byte,
 	bindings map[string]prompty.BatchItemBinding,
@@ -246,7 +250,8 @@ func (b *MessageBatches) parseResult(
 		SourceJSON: prompty.CloneJSONDocument(raw),
 	}
 	var fields map[string]json.RawMessage
-	if json.Unmarshal(raw, &fields) != nil || json.Unmarshal(fields["custom_id"], &item.ID) != nil ||
+	if json.Unmarshal(raw, &fields) != nil || !fields["custom_id"].IsValid() ||
+		json.Unmarshal(fields["custom_id"], &item.ID) != nil ||
 		!batchCallerID.MatchString(item.ID) {
 		item.ErrorKind = "invalid_correlation"
 		return item
@@ -264,14 +269,17 @@ func (b *MessageBatches) parseResult(
 		item.ErrorKind = "invalid_result"
 		return item
 	}
+	if !validBatchFields(fields, resultFields, kind) {
+		item.ErrorKind = "invalid_result"
+		return item
+	}
 	switch kind {
 	case "canceled":
 		item.Outcome = prompty.BatchItemCanceled
 	case "expired":
 		item.Outcome = prompty.BatchItemExpired
 	case "errored":
-		var providerError map[string]json.RawMessage
-		if json.Unmarshal(resultFields["error"], &providerError) != nil || providerError == nil {
+		if !validBatchError(resultFields["error"]) {
 			item.ErrorKind = "invalid_provider_error"
 			return item
 		}
@@ -279,7 +287,7 @@ func (b *MessageBatches) parseResult(
 	case "succeeded":
 		var message sdk.Message
 		if json.Unmarshal(resultFields["message"], &message) != nil || !message.JSON.Model.Valid() ||
-			!message.JSON.ID.Valid() || message.ID == "" || message.Role != "assistant" || message.Type != "message" ||
+			!message.JSON.ID.Valid() || message.ID == "" || message.Type != wireMessage ||
 			message.Model != item.Binding.Identity.Model {
 			item.ErrorKind = "invalid_message"
 			return item
@@ -290,15 +298,12 @@ func (b *MessageBatches) parseResult(
 			item.ErrorKind = "invalid_message"
 			return item
 		}
-		switch response.Outcome {
-		case prompty.OutcomeRefusal:
+		item.Outcome = prompty.BatchItemSuccess
+		if response.Outcome == prompty.OutcomeRefusal {
 			item.Outcome = prompty.BatchItemRefusal
-		case prompty.OutcomeIncomplete:
+		}
+		if response.Outcome == prompty.OutcomeIncomplete {
 			item.Outcome = prompty.BatchItemIncomplete
-		case prompty.OutcomeCompleted, prompty.OutcomeToolCalls, prompty.OutcomePaused:
-			fallthrough
-		default:
-			item.Outcome = prompty.BatchItemSuccess
 		}
 		if err != nil {
 			item.ErrorKind = "validation_failed"
@@ -310,4 +315,36 @@ func (b *MessageBatches) parseResult(
 		item.ErrorKind = "unknown_result"
 	}
 	return item
+}
+
+func validBatchFields(record, result map[string]json.RawMessage, kind string) bool {
+	if !semanticFields(record, "result") {
+		return false
+	}
+	switch kind {
+	case "errored":
+		return semanticFields(result, wireType, "error")
+	case "succeeded":
+		return semanticFields(result, wireType, wireMessage)
+	default:
+		return semanticFields(result, wireType)
+	}
+}
+
+func validBatchError(raw json.RawMessage) bool {
+	if !uniqueSyntheticJSON(raw) {
+		return false
+	}
+	envelope, err := nativeSourceObject(raw)
+	if err != nil || !sourceEnum(envelope, wireType, "error") || !semanticFields(envelope, wireType, "error") {
+		return false
+	}
+	body, err := nativeSourceObject(envelope["error"])
+	var detail shared.ErrorObjectUnion
+	if json.Unmarshal(envelope["error"], &detail) != nil || detail.AsAny() == nil {
+		return false
+	}
+	_, validKind := sourceString(body, wireType, true)
+	_, validText := sourceString(body, wireMessage, false)
+	return err == nil && validKind && validText && semanticFields(body, wireType, wireMessage)
 }

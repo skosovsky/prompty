@@ -23,12 +23,12 @@ func sourceEnum(fields map[string]json.RawMessage, key string, values ...string)
 	return ok && slices.Contains(values, value)
 }
 
-func sourceOptionalString(fields map[string]json.RawMessage, key string, nullable bool) bool {
+func sourceOptionalString(fields map[string]json.RawMessage, key string) bool {
 	document, present := fields[key]
 	if !present {
 		return true
 	}
-	if nullable && bytes.Equal(bytes.TrimSpace(document), []byte("null")) {
+	if bytes.Equal(bytes.TrimSpace(document), []byte("null")) {
 		return true
 	}
 	_, ok := sourceString(fields, key, false)
@@ -103,7 +103,7 @@ func validateSearchContent(document json.RawMessage) error {
 			_, title := sourceString(fields, "title", false)
 			_, encrypted := sourceString(fields, "encrypted_content", true)
 			if err != nil || !sourceEnum(fields, wireType, "web_search_result") || !sourceURL(fields, "url") ||
-				!title || !encrypted || !sourceOptionalString(fields, "page_age", false) {
+				!title || !encrypted || !sourceOptionalString(fields, "page_age") {
 				return ErrHostedTool
 			}
 		}
@@ -136,24 +136,24 @@ func validateFetchContent(document json.RawMessage) error {
 	if sourceEnum(fields, wireType, "web_fetch_tool_result_error") {
 		return validateHostedError(document, "web_fetch_tool_result_error", []string{
 			"invalid_tool_input", "url_too_long", "url_not_allowed", "url_not_accessible", "unsupported_content_type",
-			"too_many_requests", "max_uses_exceeded", "unavailable", "url_not_in_prior_context",
+			"too_many_requests", "max_uses_exceeded", "unavailable", "url_not_in_prior_context", "content_too_large",
 		})
 	}
 	fields, err = hostedObject(document, wireType, "url", "content", "retrieved_at")
 	if err != nil || !sourceEnum(fields, wireType, "web_fetch_result") || !sourceURL(fields, "url") {
 		return ErrHostedTool
 	}
-	if _, present := fields["retrieved_at"]; present {
+	if raw, present := fields["retrieved_at"]; present && string(raw) != wireNull {
 		value, ok := sourceString(fields, "retrieved_at", false)
 		if _, timestampErr := time.Parse(time.RFC3339, value); !ok || timestampErr != nil {
 			return ErrHostedTool
 		}
 	}
 	doc, err := hostedObject(fields["content"], wireType, "source", "title", "citations")
-	if err != nil || !sourceEnum(doc, wireType, "document") || !sourceOptionalString(doc, "title", true) {
+	if err != nil || !sourceEnum(doc, wireType, "document") || !sourceOptionalString(doc, "title") {
 		return ErrHostedTool
 	}
-	if citation, present := doc["citations"]; present {
+	if citation, present := doc["citations"]; present && string(citation) != wireNull {
 		values, citationErr := hostedObject(citation, "enabled")
 		var enabled *bool
 		if citationErr != nil || json.Unmarshal(values["enabled"], &enabled) != nil || enabled == nil {

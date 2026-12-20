@@ -12,6 +12,9 @@ import (
 	"github.com/skosovsky/prompty/adapter"
 )
 
+const citationAnnotation = "candidate_citation_metadata"
+const groundingAnnotation = "candidate_grounding_metadata"
+
 func sourceCandidateAnnotations(payload []byte) ([]prompty.MessageAnnotation, error) {
 	var source struct {
 		Candidates []map[string]json.RawMessage `json:"candidates"`
@@ -22,8 +25,8 @@ func sourceCandidateAnnotations(payload []byte) ([]prompty.MessageAnnotation, er
 	}
 	var annotations []prompty.MessageAnnotation
 	for _, field := range []struct{ key, kind string }{
-		{"citationMetadata", "candidate_citation_metadata"},
-		{"groundingMetadata", "candidate_grounding_metadata"},
+		{"citationMetadata", citationAnnotation},
+		{"groundingMetadata", groundingAnnotation},
 	} {
 		for key := range source.Candidates[0] {
 			if key != field.key && strings.EqualFold(key, field.key) {

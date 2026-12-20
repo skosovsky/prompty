@@ -3,8 +3,8 @@ package anthropic
 import (
 	"net/http"
 
-	sdk "github.com/anthropics/anthropic-sdk-go"
-	"github.com/anthropics/anthropic-sdk-go/option"
+	sdk "github.com/anthropics/anthropic-sdk-go/v2"
+	"github.com/anthropics/anthropic-sdk-go/v2/option"
 
 	"github.com/skosovsky/prompty"
 )
@@ -28,14 +28,24 @@ func (s *batchSource) observe(request *http.Request, next option.MiddlewareNext)
 }
 
 func parseBatchHandle(raw *sdk.MessageBatch, handle *prompty.BatchHandle) error {
+	handle.Status, handle.ProviderStatus = prompty.BatchUnknown, ""
 	if raw == nil || !uniqueSyntheticJSON([]byte(raw.RawJSON())) || !raw.JSON.ID.Valid() ||
 		!batchProviderID.MatchString(raw.ID) ||
 		(handle.ProviderID != "" && handle.ProviderID != raw.ID) {
 		return prompty.ErrBatchUnknown
 	}
+	fields, err := nativeSourceObject([]byte(raw.RawJSON()))
+	id, ok := sourceString(fields, "id", true)
+	if err != nil || !ok || id != raw.ID {
+		return prompty.ErrBatchUnknown
+	}
 	handle.ProviderID = raw.ID
-	handle.ProviderStatus = string(raw.ProcessingStatus)
-	if !raw.JSON.ProcessingStatus.Valid() || !raw.JSON.Type.Valid() || raw.Type != "message_batch" {
+	if !semanticFields(fields, wireType, "id") || !sourceEnum(fields, wireType, "message_batch") ||
+		!sourceEnum(
+			fields,
+			"processing_status",
+			string(raw.ProcessingStatus),
+		) || !raw.JSON.ProcessingStatus.Valid() || !raw.JSON.Type.Valid() || raw.Type != "message_batch" {
 		return prompty.ErrBatchUnknown
 	}
 	switch raw.ProcessingStatus {
@@ -48,5 +58,6 @@ func parseBatchHandle(raw *sdk.MessageBatch, handle *prompty.BatchHandle) error 
 	default:
 		return prompty.ErrBatchUnknown
 	}
+	handle.ProviderStatus = string(raw.ProcessingStatus)
 	return nil
 }

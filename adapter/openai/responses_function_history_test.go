@@ -26,7 +26,7 @@ func TestResponsesFunctionHistorySDKWireAndPreviousResults(t *testing.T) {
 	)
 	text := `{"id":"msg_between","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"between","annotations":[]}]}`
 	requests := make(chan []byte, 3)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		body, _ := io.ReadAll(request.Body)
 		requests <- body
 		if strings.Contains(string(body), "function_call_output") {
@@ -64,8 +64,10 @@ func TestResponsesFunctionHistorySDKWireAndPreviousResults(t *testing.T) {
 			Content:    []prompty.ContentPart{prompty.TextPart{Text: `{"value":9007199254740993}`}},
 		},
 	}}
+	history, err := restored.AssistantMessage()
+	require.NoError(t, err)
 	stateless := prompty.NewExecution([]prompty.ChatMessage{
-		{Role: prompty.RoleAssistant, Content: restored.Content, ProviderState: restored.ProviderState}, results,
+		history, results,
 		{Role: prompty.RoleUser, Content: []prompty.ContentPart{prompty.TextPart{Text: "new question"}}},
 	})
 	continued, err := manager.Create(
@@ -114,43 +116,35 @@ func TestResponsesFunctionHistoryInvalidReferencesRejectBeforeIO(t *testing.T) {
 	t.Parallel()
 	// Arrange: a checked original item and a matching explicit result.
 	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		calls.Add(1)
-		writeResponseFixture(w, "completed", "unexpected")
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if calls.Add(1) == 1 {
+			toolResponseFixture(w, responsesFunctionFixture)
+			return
+		}
+		writeResponseFixture(w, "completed", "control")
 	}))
 	t.Cleanup(server.Close)
 	manager := localToolsFixtureAdapter(server)
 	manager.base.profiles[0].Capabilities[prompty.CapabilityProviderState] = prompty.CapabilitySupported
-	base := prompty.NewExecution([]prompty.ChatMessage{
-		{
-			Role: prompty.RoleAssistant,
-			Content: []prompty.ContentPart{
-				prompty.ToolCallPart{ID: "call_fixture", Name: "lookup", Args: `{"id":9007199254740993}`},
-			},
-			ProviderState: []prompty.PartState{
-				{
-					PartIndex: 0,
-					Envelope: prompty.ProviderEnvelope{
-						Format:   prompty.ProviderStateFormat,
-						Scope:    manager.RuntimeDescriptor().Profiles[0].Identity,
-						Codec:    responsesFunctionCodec,
-						Required: true,
-						Payload:  []byte(responsesFunctionFixture),
-					},
-				},
+	initial := prompty.SimplePrompt("lookup")
+	initial.Tools = responseToolDefinitions()
+	first, err := manager.Create(t.Context(), prompty.RemoteResponseRequest{Execution: initial, Store: new(false)})
+	require.NoError(t, err)
+	history := phaseHistory(t, first.Response, prompty.StatePreserve)
+	base := prompty.NewExecution([]prompty.ChatMessage{history, {
+		Role: prompty.RoleTool,
+		Content: []prompty.ContentPart{
+			prompty.ToolResultPart{
+				ToolCallID: "call_fixture",
+				Name:       "lookup",
+				Content:    []prompty.ContentPart{prompty.TextPart{Text: "result"}},
 			},
 		},
-		{
-			Role: prompty.RoleTool,
-			Content: []prompty.ContentPart{
-				prompty.ToolResultPart{
-					ToolCallID: "call_fixture",
-					Name:       "lookup",
-					Content:    []prompty.ContentPart{prompty.TextPart{Text: "result"}},
-				},
-			},
-		},
+	},
 	})
+	_, err = manager.Create(t.Context(), prompty.RemoteResponseRequest{Execution: base.Clone(), Store: new(false)})
+	require.NoError(t, err)
+	require.EqualValues(t, 2, calls.Load())
 	for _, test := range []struct {
 		name string
 		edit func(*prompty.PromptExecution)
@@ -197,7 +191,7 @@ func TestResponsesFunctionHistoryInvalidReferencesRejectBeforeIO(t *testing.T) {
 			_, err := manager.Create(t.Context(), prompty.RemoteResponseRequest{Execution: exec, Store: new(false)})
 			// Assert.
 			require.Error(t, err)
-			require.Zero(t, calls.Load())
+			require.EqualValues(t, 2, calls.Load())
 		})
 	}
 }

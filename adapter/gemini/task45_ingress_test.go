@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/skosovsky/prompty/localtools"
+
 	"github.com/skosovsky/prompty"
 
 	"github.com/stretchr/testify/require"
@@ -141,20 +143,20 @@ func TestForeignRoleToolNeverCallsHandler(t *testing.T) {
 			)
 			client, calls := task45CheckedFixture(t, body)
 			handlers := 0
-			tool, err := prompty.NewTypedTool(
+			tool, err := localtools.NewTypedTool(
 				"lookup",
 				func(context.Context, struct{}) (string, error) { handlers++; return "ok", nil },
 			)
 			require.NoError(t, err)
-			registry := prompty.NewTypedToolRegistry()
-			require.NoError(t, prompty.RegisterTool(registry, tool))
+			registry := localtools.NewTypedToolRegistry()
+			require.NoError(t, localtools.RegisterTool(registry, tool))
 			execution := prompty.SimplePrompt("fixture")
 			execution.Tools = []prompty.ToolDefinition{{
 				Name:       "lookup",
 				Parameters: prompty.JSONDocument(`{"type":"object","properties":{}}`),
 			}}
 			// Act / Assert.
-			_, err = prompty.ExecuteWithTypedTools(t.Context(), client, execution, registry)
+			_, err = localtools.ExecuteWithTypedTools(t.Context(), client, execution, registry)
 			if role == "user" {
 				require.ErrorIs(t, err, adapter.ErrInvalidResponse)
 				require.Zero(t, handlers)

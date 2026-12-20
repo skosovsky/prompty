@@ -30,7 +30,7 @@ func TestAudioFormatAdmission(t *testing.T) {
 				}},
 			}}}
 			// Act.
-			params, err := New().Translate(exec)
+			params, err := New(WithModel("fixture")).Translate(exec)
 			// Assert: unsupported formats do not produce a native audio request.
 			if tc.want == "" {
 				require.ErrorIs(t, err, adapter.ErrUnsupportedContentType)

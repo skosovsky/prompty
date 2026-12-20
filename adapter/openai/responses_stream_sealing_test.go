@@ -38,7 +38,7 @@ func TestResponsesCreateStreamRejectsEventsAfterPartDone(t *testing.T) {
 					break
 				}
 			}
-			server := httptest.NewServer(
+			server := httptest.NewTLSServer(
 				http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { writeResponseSSEFixture(w, events) }),
 			)
 			defer server.Close()

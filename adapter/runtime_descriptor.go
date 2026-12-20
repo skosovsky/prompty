@@ -13,11 +13,26 @@ import (
 // Profiles must be conservative and bound to the effective endpoint/model.
 // SDK mappings do not establish provider-wide feature support.
 type RuntimeDescriptor struct {
-	Name              string                      `json:"name"`
-	Endpoint          string                      `json:"endpoint"`
+	Name     string `json:"name"`
+	Endpoint string `json:"endpoint"`
+	// DefaultMaxTokens is the budget sent by the adapter for an omitted
+	// max_tokens. Zero means that the adapter supplies no fallback.
+	DefaultMaxTokens int64 `json:"default_max_tokens,omitempty"`
+	// ModelCollections restricts qualified path IDs to collection/name
+	// for the listed collections. An empty list leaves path depth unrestricted.
+	ModelCollections []string `json:"model_collections,omitempty"`
+	// ModelInPath requires unambiguous URL segments before profile selection.
+	ModelInPath       bool                        `json:"model_in_path,omitempty"`
 	DefaultModel      string                      `json:"default_model"`
 	Profiles          []prompty.CapabilityProfile `json:"profiles,omitempty"`
 	ReasoningSettings []string                    `json:"reasoning_settings,omitempty"`
+	// ToolResultMediaCapability gates media nested inside tool results when
+	// the adapter maps them separately from ordinary input media.
+	ToolResultMediaCapability string `json:"tool_result_media_capability,omitempty"`
+	// NativeOnlyCapability requires the native stream port and a native request.
+	NativeOnlyCapability string `json:"native_only_capability,omitempty"`
+	// StructuredOutputMIME identifies the wire format selected by ResponseFormat.
+	StructuredOutputMIME string `json:"structured_output_mime,omitempty"`
 	// HostedToolCapabilities binds implemented adapter kinds to profile guarantees.
 	HostedToolCapabilities map[string]string `json:"hosted_tool_capabilities,omitempty"`
 	// MessageAnnotationCapabilities gates provider history features on the same
@@ -110,6 +125,7 @@ func (c *runtimeClient[Req, Resp]) RuntimeDescriptor() (RuntimeDescriptor, error
 // CloneRuntimeDescriptor isolates every nested profile.
 func CloneRuntimeDescriptor(desc RuntimeDescriptor) RuntimeDescriptor {
 	out := desc
+	out.ModelCollections = slices.Clone(desc.ModelCollections)
 	out.ReasoningSettings = slices.Clone(desc.ReasoningSettings)
 	out.HostedToolCapabilities = maps.Clone(desc.HostedToolCapabilities)
 	out.MessageAnnotationCapabilities = maps.Clone(desc.MessageAnnotationCapabilities)

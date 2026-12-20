@@ -2,7 +2,7 @@ package prompty
 
 import (
 	"context"
-	"encoding/json"
+
 	"iter"
 	"strconv"
 	"testing"
@@ -62,25 +62,13 @@ func fixtureCompletePartIDs(count int) []string {
 	return ids
 }
 
-// stubToolInvoker supports tests that need validate/invoke without a full TypedToolRegistry.
-type stubToolInvoker struct {
-	validate func(name, argsJSON string) error
-	invoke   func(name, argsJSON string) (json.RawMessage, error)
-}
+type acceptCalls struct{}
 
-func (s stubToolInvoker) ValidateToolCall(name, argsJSON string) error {
-	if s.validate != nil {
-		return s.validate(name, argsJSON)
-	}
-	return nil
-}
+func (acceptCalls) ValidateToolCall(string, string) error { return nil }
 
-func (s stubToolInvoker) InvokeTool(_ context.Context, name, argsJSON string) (json.RawMessage, error) {
-	if s.invoke != nil {
-		return s.invoke(name, argsJSON)
-	}
-	return json.RawMessage(`""`), nil
-}
+type stubValidator struct{ validate func(string, string) error }
+
+func (s stubValidator) ValidateToolCall(name, raw string) error { return s.validate(name, raw) }
 
 func mustTextFromParts(t *testing.T, parts []ContentPart) string {
 	t.Helper()

@@ -3,7 +3,7 @@ package git
 // Option configures Fetcher.
 type Option func(*Fetcher)
 
-// WithBranch sets the branch to clone (e.g. "main"). Default is "main".
+// WithBranch selects the branch for cloning and refresh. The default is main.
 func WithBranch(branch string) Option {
 	return func(g *Fetcher) {
 		g.branch = branch
@@ -35,10 +35,10 @@ func WithAuth(token string) Option {
 	}
 }
 
-// WithCloneDir sets the directory to clone into (persistent cache). If the directory
-// already contains a clone (.git exists), PlainOpen is used and pull is run; otherwise
-// the repo is cloned into this dir. Close() does not remove the directory when using WithCloneDir.
-// Existing branch/origin must match configuration before refresh; no implicit adoption.
+// WithCloneDir keeps the checkout in dir across Close calls. On reuse,
+// the branch and origin must match the configuration. A file:// URL never
+// triggers a pull, even on reopen. Use a new directory for a fresh clone.
+// A file:// URL pointing at dir itself does not require an origin.
 func WithCloneDir(dir string) Option {
 	return func(g *Fetcher) {
 		g.cloneDir = dir

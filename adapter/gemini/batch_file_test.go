@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/skosovsky/prompty"
+	"github.com/skosovsky/prompty/adapter"
 )
 
 type batchFixtureFiles struct {
@@ -98,7 +99,25 @@ func TestFileBatchActualSDKSubmitInspectAndResults(t *testing.T) {
 	)
 	input, options := inlineBatchFixtureInputs()
 	// Act.
+	// A missing selection cannot upload a file or dispatch even the first item.
+	batches.base.defaultModel = ""
+	_, missingErr := batches.Submit(t.Context(), input)
+	require.ErrorIs(t, missingErr, adapter.ErrInvalidModel)
+	require.Zero(t, files.uploads)
+	require.Empty(t, calls)
+	batches.base.defaultModel = "fixture"
+	// A single model cannot be restored under two inconsistent family bindings.
+	conflict := prompty.CloneCapabilityProfile(batches.base.profiles[0])
+	conflict.Identity.ModelFamily = "other"
+	input.Items[1].Execution.Requirements.Override = &conflict
+	_, scopeErr := batches.Submit(t.Context(), input)
+	require.ErrorIs(t, scopeErr, prompty.ErrBatchScope)
+	require.Zero(t, files.uploads)
+	require.Empty(t, calls)
+	input.Items[1].Execution.Requirements.Override = nil
+
 	created, err := batches.Submit(context.Background(), input)
+	batches.base.defaultModel = "changed-after-submit"
 	require.NoError(t, err)
 	inspected, err := batches.Get(context.Background(), *created.Handle)
 	require.NoError(t, err)
@@ -265,4 +284,17 @@ func TestFileBatchPreflightAndUnknownJobDoNotReplay(t *testing.T) {
 	require.False(t, result.SubmissionAttempted)
 	require.Len(t, result.Resources, 1)
 	require.EqualValues(t, 1, calls.Load())
+}
+
+func TestFileCorrelationPreservesExactKey(t *testing.T) {
+	t.Parallel()
+	manager := new(Batches)
+
+	broken, err := manager.parseFileItem([]byte(`{"key":"a\ud800"}`), nil, nil)
+	exact, exactErr := manager.parseFileItem([]byte(`{"key":"other","Key":"a�"}`), nil, nil)
+
+	require.ErrorIs(t, err, prompty.ErrBatchResults)
+	require.Empty(t, broken.ID)
+	require.NoError(t, exactErr)
+	require.Equal(t, "other", exact.ID)
 }

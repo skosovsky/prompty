@@ -31,7 +31,7 @@ func TestCaptureStreamValidationClassification(t *testing.T) {
 			// Arrange: safe categories must not disclose the underlying caller error.
 			err := fixture.err
 			// Act.
-			kind := captureStreamErrorKind(err)
+			kind, _ := captureStreamErrorKind(err)
 			// Assert.
 			require.Equal(t, fixture.kind, kind)
 		})

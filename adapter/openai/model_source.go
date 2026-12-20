@@ -13,32 +13,55 @@ func observedModel(source, model string) (string, error) {
 	if source == "" {
 		return model, nil
 	}
+	return checkedSourceString(source, "model", model)
+}
+
+// Check the original field independently of other members. In particular a
+// malformed model must not erase a unique resource ID used for reconciliation.
+func checkedSourceString(source, field, expected string) (string, error) {
+	value, err := sourceField(source, field)
+	if err != nil || value == nil {
+		return "", err
+	}
+	var reported string
+	if !value.IsValid() || len(value) == 0 || value[0] != '"' || json.Unmarshal(value, &reported) != nil ||
+		reported != expected {
+		return "", adapter.ErrInvalidResponse
+	}
+	return expected, nil
+}
+
+func sourceField(source, field string) (json.RawMessage, error) {
 	decoder := json.NewDecoder(strings.NewReader(source))
 	token, err := decoder.Token()
 	if err != nil || token != json.Delim('{') {
-		return "", adapter.ErrInvalidResponse
+		return nil, adapter.ErrInvalidResponse
 	}
-	seen := false
+	var found json.RawMessage
 	for decoder.More() {
 		key, keyErr := decoder.Token()
 		var value json.RawMessage
 		if keyErr != nil || decoder.Decode(&value) != nil {
-			return "", adapter.ErrInvalidResponse
+			return nil, adapter.ErrInvalidResponse
 		}
-		if key != "model" {
+		if key != field {
+			if name, ok := key.(string); ok && strings.EqualFold(name, field) {
+				return nil, adapter.ErrInvalidResponse
+			}
 			continue
 		}
-		var reported string
-		if seen || len(value) == 0 || value[0] != '"' || json.Unmarshal(value, &reported) != nil || reported != model {
-			return "", adapter.ErrInvalidResponse
+		if found != nil {
+			return nil, adapter.ErrInvalidResponse
 		}
-		seen = true
+		found = value
 	}
 	if _, err = decoder.Token(); err != nil {
-		return "", adapter.ErrInvalidResponse
+		return nil, adapter.ErrInvalidResponse
 	}
-	if !seen {
-		return "", nil
-	}
-	return model, nil
+	return found, nil
+}
+
+func verifiedID(source, field, expected string) bool {
+	value, err := checkedSourceString(source, field, expected)
+	return err == nil && value != ""
 }

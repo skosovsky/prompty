@@ -15,6 +15,7 @@ import (
 	"google.golang.org/genai"
 
 	"github.com/skosovsky/prompty"
+	"github.com/skosovsky/prompty/adapter"
 )
 
 const inlineBatchFixtureOutput = `{"name":"batches/fixture","metadata":{"state":"JOB_STATE_SUCCEEDED","model":"models/fixture","output":{"inlinedResponses":{"inlinedResponses":[{"metadata":{"key":"three"},"response":{"promptFeedback":{"blockReason":"SAFETY"}}},{"metadata":{"key":"two"},"error":{"code":3,"message":"PRIVATE_ITEM_ERROR"}},{"metadata":{"key":"one"},"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"label"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":2,"candidatesTokenCount":1,"totalTokenCount":3,"cachedContentTokenCount":0}}}]}}}}`
@@ -56,7 +57,23 @@ func TestActualSDKInlineBatchLifecycleAndCorrelation(t *testing.T) {
 		WithProfiles(server.URL, base.profiles...))
 	input, options := inlineBatchFixtureInputs()
 	// Act.
+	// A missing selection cannot upload a file or dispatch even the first item.
+	batches.base.defaultModel = ""
+	_, missingErr := batches.Submit(t.Context(), input)
+	require.ErrorIs(t, missingErr, adapter.ErrInvalidModel)
+	require.Empty(t, requests)
+	batches.base.defaultModel = "fixture"
+	// A single model cannot be restored under two inconsistent family bindings.
+	conflict := prompty.CloneCapabilityProfile(batches.base.profiles[0])
+	conflict.Identity.ModelFamily = "other"
+	input.Items[1].Execution.Requirements.Override = &conflict
+	_, scopeErr := batches.Submit(t.Context(), input)
+	require.ErrorIs(t, scopeErr, prompty.ErrBatchScope)
+	require.Empty(t, requests)
+	input.Items[1].Execution.Requirements.Override = nil
+
 	created, err := batches.Submit(context.Background(), input)
+	batches.base.defaultModel = "changed-after-submit"
 	require.NoError(t, err)
 	wire, err := prompty.EncodeBatchHandle(*created.Handle)
 	require.NoError(t, err)
@@ -265,4 +282,94 @@ func TestBatchResultsDoNotRequireOriginalCacheLease(t *testing.T) {
 	_, err = manager.Submit(context.Background(), input)
 	require.ErrorIs(t, err, prompty.ErrCacheResourceExpired)
 	require.EqualValues(t, 2, calls.Load())
+}
+
+func TestBatchCannotWrapTokenLimit(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	server := httptest.NewServer(
+		http.HandlerFunc(
+			func(w http.ResponseWriter, _ *http.Request) { calls.Add(1); w.WriteHeader(http.StatusBadRequest) },
+		),
+	)
+	defer server.Close()
+	base, _ := batchOperationFixture(t, server)
+	base.profiles[0].ModelOptionsSchema = prompty.JSONDocument(
+		`{"type":"object","properties":{"max_tokens":{"maximum":512}}}`,
+	)
+	manager := NewBatches("account-fixture", WithClient(base.client), WithProfiles(server.URL, base.profiles...))
+	input, _ := inlineBatchFixtureInputs()
+	for _, item := range input.Items {
+		item.Execution.ModelOptions = &prompty.ModelOptions{Model: "fixture", MaxTokens: new(int64(1024 - (1 << 32)))}
+	}
+
+	_, syncErr := adapter.NewClient(manager.base).Execute(t.Context(), input.Items[0].Execution)
+	_, batchErr := manager.Submit(t.Context(), input)
+
+	require.ErrorIs(t, syncErr, adapter.ErrUnsupportedCapability)
+	require.ErrorIs(t, batchErr, adapter.ErrUnsupportedCapability)
+	require.Zero(t, calls.Load())
+}
+
+func TestRestoredBatchRejectsConflictingFamiliesBeforeDownload(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	server := httptest.NewServer(
+		http.HandlerFunc(
+			func(w http.ResponseWriter, _ *http.Request) { calls.Add(1); w.WriteHeader(http.StatusBadRequest) },
+		),
+	)
+	defer server.Close()
+	base, handle := batchOperationFixture(t, server)
+	handle.Status = prompty.BatchEnded
+	handle.ProviderStatus = "JOB_STATE_SUCCEEDED"
+	handle.Items = nil
+	_, options := inlineBatchFixtureInputs()
+	for i, binding := range options.Bindings {
+		profile := prompty.CloneCapabilityProfile(base.profiles[0])
+		if i == 1 {
+			profile.Identity.ModelFamily = "other"
+		}
+		binding.Execution.ModelOptions = &prompty.ModelOptions{Model: "fixture"}
+		binding.Execution.Requirements.Override = &profile
+		digest, err := prompty.BatchExecutionDigest(binding.Execution)
+		require.NoError(t, err)
+		handle.Items = append(
+			handle.Items,
+			prompty.BatchItemBinding{
+				ID:              binding.ID,
+				OriginalID:      binding.ID,
+				AttemptID:       "first",
+				Identity:        profile.Identity,
+				ExecutionDigest: digest,
+			},
+		)
+	}
+	files := &batchFixtureFiles{
+		binding: prompty.BatchFileBinding{
+			Provider:       "gemini",
+			Endpoint:       server.URL,
+			AccountBinding: handle.AccountBinding,
+		},
+		status: http.StatusOK,
+	}
+	opts := []Option{WithClient(base.client), WithProfiles(server.URL, base.profiles...)}
+	for _, manager := range []*Batches{NewBatches(handle.AccountBinding, opts...), NewFileBatches(handle.AccountBinding, files, BatchFileOptions{}, opts...)} {
+		if manager.fileMode {
+			handle.Resources = []prompty.BatchResourceRef{
+				{Kind: "input", ProviderID: "files/input"},
+				{Kind: "output", ProviderID: "files/output"},
+			}
+		}
+		raw, err := prompty.EncodeBatchHandle(handle)
+		require.NoError(t, err)
+		stored, err := prompty.DecodeBatchHandle(raw)
+		require.NoError(t, err)
+
+		_, err = manager.Results(t.Context(), stored, options)
+
+		require.ErrorIs(t, err, prompty.ErrBatchScope)
+		require.Zero(t, calls.Load())
+		require.Zero(t, files.downloads)
+	}
 }

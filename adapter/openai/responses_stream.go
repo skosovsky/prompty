@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/openai/openai-go/v3/option"
+	"github.com/openai/openai-go/v4/option"
 
 	"github.com/skosovsky/prompty"
 )
@@ -136,9 +136,37 @@ func (r *Responses) consumeResponseSSE(
 		yield(nil, errors.Join(prompty.ErrRemoteResponseUnknown, ctx.Err()))
 		return
 	}
-	if !machine.finished {
+	machine.finish(ctx, capture.sseSource, yield)
+}
+
+func (s *responseSSEMachine) finish(
+	ctx context.Context,
+	source *responseSSESource,
+	yield func(*prompty.ResponseChunk, error) bool,
+) {
+	if s.pending == nil {
 		yield(nil, prompty.ErrStreamProtocol)
 		return
 	}
-	capture.sseSource.complete = true
+	if err := ctx.Err(); err != nil {
+		yield(nil, err)
+		return
+	}
+	source.complete = true
+	if s.pendingErr == nil {
+		var finish prompty.ResponseChunk
+		finish.Kind = prompty.StreamFinish
+		finish.FinishReason = s.pending.Response.FinishReason
+		finish.Outcome = s.pending.Response.Outcome
+		finish.ContinuationUnavailable = s.pending.Response.ContinuationUnavailable
+		if !yield(&finish, nil) || ctx.Err() != nil {
+			return
+		}
+	}
+	s.handle.mu.Lock()
+	s.handle.handle = prompty.CloneRemoteResponseHandle(*s.pending.Handle)
+	s.handle.mu.Unlock()
+	if s.pendingErr != nil {
+		yield(nil, s.pendingErr)
+	}
 }

@@ -32,60 +32,6 @@ func TestOriginalSchemaRejectsDecodableInvalidValues(t *testing.T) {
 	}
 }
 
-func TestToolBatchUsesOriginalExecutionSchemasBeforeAnyHandler(t *testing.T) {
-	t.Parallel()
-	for _, raw := range []string{`{"value":1}`, `{}`, `{"value":null}`} {
-		t.Run(raw, func(t *testing.T) {
-			t.Parallel()
-			// Arrange: typed registry allows integers; execution requires minimum 10.
-			type input struct {
-				Value int `json:"value"`
-			}
-			invoked := 0
-			registry := NewTypedToolRegistry()
-			tool, err := NewTypedTool(
-				"lookup",
-				func(_ context.Context, _ input) (string, error) { invoked++; return "fixture", nil },
-			)
-			require.NoError(t, err)
-			require.NoError(t, RegisterTool(registry, tool))
-			exec := SimplePrompt("fixture")
-			exec.Tools = []ToolDefinition{{Name: "lookup", Parameters: JSONDocument(
-				`{"type":"object","properties":{"value":{"type":"integer","minimum":10}},"required":["value"]}`)}}
-			invoker := &scriptedInvoker{generate: func(context.Context, *PromptExecution) (*Response, error) {
-				return NewResponse([]ContentPart{
-					ToolCallPart{ID: "first", Name: "lookup", Args: `{"value":10}`},
-					ToolCallPart{ID: "second", Name: "lookup", Args: raw},
-				}), nil
-			}}
-			// Act.
-			_, executionErr := ExecuteWithTypedTools(context.Background(), invoker, exec, registry)
-			// Assert: a valid earlier sibling also remains unexecuted.
-			require.ErrorIs(t, executionErr, ErrSchemaMismatch)
-			require.Zero(t, invoked)
-		})
-	}
-}
-
-func TestUnsupportedToolSchemaStopsBeforeInvocation(t *testing.T) {
-	t.Parallel()
-	// Arrange.
-	called := false
-	exec := SimplePrompt("fixture")
-	exec.Tools = []ToolDefinition{
-		{Name: "lookup", Parameters: JSONDocument(`{"$ref":"https://fixture.invalid/not-provided"}`)},
-	}
-	invoker := &scriptedInvoker{generate: func(context.Context, *PromptExecution) (*Response, error) {
-		called = true
-		return NewResponse(nil), nil
-	}}
-	// Act.
-	_, err := ExecuteWithTypedTools(context.Background(), invoker, exec, NewTypedToolRegistry())
-	// Assert.
-	require.ErrorIs(t, err, ErrSchemaUnsupported)
-	require.False(t, called)
-}
-
 func TestStructuredStreamValidatesWholeDocument(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

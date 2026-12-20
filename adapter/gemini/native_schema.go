@@ -46,7 +46,7 @@ func (a *Adapter) validateNativeExecution(exec *prompty.PromptExecution) error {
 		return nil
 	}
 	// Resolve the effective destination and capabilities, including caller overrides.
-	report, err := adapter.Preflight(a.RuntimeDescriptor(), exec, "", true)
+	report, err := adapter.PreflightTranslation(a.RuntimeDescriptor(), exec)
 	if err != nil {
 		return err
 	}

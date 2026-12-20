@@ -33,7 +33,7 @@ func TestResponsesControlsActualSDKAndStrictOriginal(t *testing.T) {
 				t.Parallel()
 				// Arrange: native strict intent with exact original numeric enum.
 				requests := make(chan []byte, 1)
-				server := httptest.NewServer(
+				server := httptest.NewTLSServer(
 					http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 						body, _ := io.ReadAll(request.Body)
 						requests <- body
@@ -110,7 +110,7 @@ func TestResponsesControlsAndStrictRejectBeforeIO(t *testing.T) {
 			t.Parallel()
 			// Arrange: lowering permission must not authorize hidden strict tool edits.
 			var calls atomic.Int32
-			server := httptest.NewServer(
+			server := httptest.NewTLSServer(
 				http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls.Add(1) }),
 			)
 			defer server.Close()
@@ -188,7 +188,7 @@ func TestResponsesAdapterWhitelistIndependentFromChat(t *testing.T) {
 	t.Parallel()
 	// Arrange: even an overly permissive host options schema cannot authorize passthrough.
 	var calls atomic.Int32
-	server := httptest.NewServer(
+	server := httptest.NewTLSServer(
 		http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls.Add(1) }),
 	)
 	defer server.Close()

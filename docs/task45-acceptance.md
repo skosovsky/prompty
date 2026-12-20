@@ -1,6 +1,6 @@
 # Task45 acceptance record
 
-This is execution evidence and a checklist, not a parallel normative standard. Source requirements: [.cursor/tasks/task45-prompty-review-remediation.md](../.cursor/tasks/task45-prompty-review-remediation.md), including its appended role reports. Each stage must reach independent completeness 100% and correctness PASS before its commit and the next stage. Current changes document target contracts; they do not claim defects are fixed.
+This historical checklist records the Task45 review. Its internal working notes are outside the distribution. See [current contracts](README.md) and the [performance measurements](task45-performance.md) for public guidance.
 
 ## Stage 1 — contracts checklist
 
@@ -136,7 +136,7 @@ Stage 5 accepted; commit: `fix: source consistency`.
 | ID | Requirement / proving evidence |
 | --- | --- |
 | AD1 | All eight appendix decision registers have exact item inventory, leave/change/remove, rationale and normative/test reference. Changed items implemented; performance hypotheses supported by benchmarks, never assumed. |
-| AD2 | Remove ToolHandler, private toolInvoker.name, ExecuteWithToolValidation/ErrToolInvokerRequired; update consumers and migration. Retain whole-batch side-effect preflight and BYOT ToolInvoker. Share validated recipe paths where justified; retain fidelity guards. |
+| AD2 | Remove ToolHandler, private toolInvoker.name, ExecuteWithToolValidation/ErrToolInvokerRequired; update consumers and migration. Retain whole-batch side-effect preflight and BYOT local functions. Share validated recipe paths where justified; retain fidelity guards. |
 | AD3 | README direct runnable BYOT quickstart and complete optional manifest/codegen workflow; basic_chat correct cwd; allocation claims limited to measured paths. doc.go/current-contract index and superseded historical docs. |
 | AD4 | Ownership/concurrency table and executor decision: immutable snapshot vs mutable DTO, serial helper, single-consumer lazy stream/Close cancellation, registry/cache lifecycle. Full model/profile/raw/checked/native/buffered/evidence/media/schema distinctions. |
 | AD5 | Public limits/privacy/boundaries accurate: cancellation not rollback, unknown outcome/reconciliation/retries, usage unknown, estimator approximation, retention versus transport memory, callbacks/backpressure, auth/egress/source trust. Naming/setup/comment corrections from all appendices. |

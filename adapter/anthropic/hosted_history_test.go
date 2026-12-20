@@ -10,8 +10,10 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/anthropics/anthropic-sdk-go"
-	"github.com/anthropics/anthropic-sdk-go/option"
+	"github.com/skosovsky/prompty/localtools"
+
+	"github.com/anthropics/anthropic-sdk-go/v2"
+	"github.com/anthropics/anthropic-sdk-go/v2/option"
 	"github.com/stretchr/testify/require"
 
 	"github.com/skosovsky/prompty"
@@ -26,7 +28,7 @@ const hostedHistoryFixture = `{"id":"msg_hosted","type":"message","role":"assist
 	`{"type":"text","text":"citation","citations":[{"type":"web_search_result_location","cited_text":"source","url":"https://example.com","title":null,"encrypted_index":"index=="}]},` +
 	`{"type":"server_tool_use","id":"srv_fetch","name":"web_fetch","input":{"url":"https://example.com/doc.pdf"},"caller":{"type":"direct"}},` +
 	`{"type":"web_fetch_tool_result","tool_use_id":"srv_fetch","content":{"type":"web_fetch_result","url":"https://example.com/doc.pdf","content":{"type":"document","source":{"type":"base64","media_type":"application/pdf","data":"JVBERi0="},"citations":{"enabled":true}}}},` +
-	`{"type":"tool_use","id":"local_1","name":"lookup","input":{"q": 9007199254740993}},` +
+	`{"type":"tool_use","id":"local_1","caller":{"type":"direct"},"toolset_name":null,"name":"lookup","input":{"q": 9007199254740993}},` +
 	`{"type":"server_tool_use","id":"srv_error","name":"web_search","input":{"query":""}},` +
 	`{"type":"web_search_tool_result","tool_use_id":"srv_error","content":{"type":"web_search_tool_result_error","error_code":"invalid_tool_input"}},` +
 	`{"type":"redacted_thinking","data":"redacted=="},` +
@@ -71,13 +73,13 @@ func TestHostedHistoryActualSDKWireAndExplicitPause(t *testing.T) {
 		Q int64 `json:"q"`
 	}
 	var handlers atomic.Int32
-	tool, err := prompty.NewTypedTool(
+	tool, err := localtools.NewTypedTool(
 		"lookup",
 		func(context.Context, lookupArgs) (string, error) { handlers.Add(1); return "ok", nil },
 	)
 	require.NoError(t, err)
-	registry := prompty.NewTypedToolRegistry()
-	require.NoError(t, prompty.RegisterTool(registry, tool))
+	registry := localtools.NewTypedToolRegistry()
+	require.NoError(t, localtools.RegisterTool(registry, tool))
 	exec := prompty.SimplePrompt("fixture")
 	exec.Tools = registry.Definitions()
 	exec.HostedTools = []prompty.HostedToolRequest{{Kind: HostedWebSearch}, {Kind: HostedWebFetch}}
@@ -149,7 +151,7 @@ func TestHostedHistoryActualSDKWireAndExplicitPause(t *testing.T) {
 		require.JSONEq(t, string(source), string(request.Messages[1].Content[index]))
 	}
 	// Act / Assert: even mixed local-looking content on pause authorizes no handler.
-	_, err = prompty.ExecuteWithTypedTools(t.Context(), client, exec, registry)
+	_, err = localtools.ExecuteWithTypedTools(t.Context(), client, exec, registry)
 	require.ErrorIs(t, err, prompty.ErrResponseOutcome)
 	require.Zero(t, handlers.Load())
 	require.EqualValues(t, 3, calls.Load())

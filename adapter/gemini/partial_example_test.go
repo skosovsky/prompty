@@ -32,7 +32,7 @@ func ExampleAdapter_StreamEvents_incrementalArguments() {
 		return
 	}
 	profile := prompty.CapabilityProfile{
-		Identity:   prompty.ProfileIdentity{Provider: "gemini", Endpoint: server.URL, Model: "fixture"},
+		Identity:   prompty.ProfileIdentity{Provider: "gemini", Endpoint: "vertex+" + server.URL, Model: "fixture"},
 		Provenance: "offline Vertex protocol fixture, not live conformance",
 		Capabilities: map[string]prompty.CapabilitySupport{
 			prompty.CapabilityNativeStream:     prompty.CapabilitySupported,
@@ -40,7 +40,7 @@ func ExampleAdapter_StreamEvents_incrementalArguments() {
 			CapabilityIncrementalToolArguments: prompty.CapabilitySupported,
 		},
 	}
-	client := adapter.NewClient(New(WithClient(sdk), WithModel("fixture"), WithProfiles(server.URL, profile)))
+	client := adapter.NewClient(New(WithClient(sdk), WithModel("fixture"), WithProfiles("vertex+"+server.URL, profile)))
 	execution := prompty.SimplePrompt("fixture")
 	execution.Tools = []prompty.ToolDefinition{{Name: "lookup"}}
 	execution.Requirements.Capabilities = []string{CapabilityIncrementalToolArguments}

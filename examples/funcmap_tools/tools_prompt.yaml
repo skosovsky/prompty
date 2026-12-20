@@ -1,4 +1,4 @@
-id: tools_demo
+id: tools_prompt
 version: "1"
 inputs:
   query:

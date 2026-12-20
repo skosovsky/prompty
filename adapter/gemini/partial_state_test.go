@@ -67,7 +67,7 @@ func checkSignedPartialVertexSDKWireContinuation(t *testing.T, numeric bool) {
 		HTTPClient: server.Client(), HTTPOptions: genai.HTTPOptions{BaseURL: server.URL, APIVersion: "v1beta1"}})
 	require.NoError(t, err)
 	profile := prompty.CapabilityProfile{
-		Identity:   prompty.ProfileIdentity{Provider: "gemini", Endpoint: server.URL, Model: "fixture"},
+		Identity:   prompty.ProfileIdentity{Provider: "gemini", Endpoint: "vertex+" + server.URL, Model: "fixture"},
 		Provenance: "local signed partial Vertex SDK fixture",
 		Capabilities: map[string]prompty.CapabilitySupport{
 			prompty.CapabilityNativeStream:     prompty.CapabilitySupported,
@@ -76,7 +76,7 @@ func checkSignedPartialVertexSDKWireContinuation(t *testing.T, numeric bool) {
 			CapabilityIncrementalToolArguments: prompty.CapabilitySupported,
 		},
 	}
-	provider := New(WithClient(sdk), WithModel("fixture"), WithProfiles(server.URL, profile))
+	provider := New(WithClient(sdk), WithModel("fixture"), WithProfiles("vertex+"+server.URL, profile))
 	client := adapter.NewClient(provider)
 	// Act: source updates bind exact provisional then complete arguments.
 	stream := client.ExecuteStream(t.Context(), partialExecution(), prompty.StreamNative)
@@ -181,13 +181,13 @@ func assertVertexSDKSourceParts(t *testing.T, body []byte, expected []string) {
 func TestSignedPartialCancelRetainsLatestBoundSequence(t *testing.T) {
 	t.Parallel()
 	// Arrange: the only observed signed fragment is still provisional.
-	client, calls := geminiNativeFixture(
+	client, calls := vertexPartialFixture(
 		t,
 		`{"candidates":[{"content":{"parts":[{"functionCall":{"name":"lookup","willContinue":true},"thoughtSignature":"c2ln"}]}}]}`,
 		`{"candidates":[{"finishReason":"STOP"}]}`,
 	)
 	// Act: consumer stops before completion.
-	stream := client.ExecuteStream(t.Context(), prompty.SimplePrompt("fixture"), prompty.StreamNative)
+	stream := client.ExecuteStream(t.Context(), partialFixtureExecution(), prompty.StreamNative)
 	for frame, err := range stream.Events() {
 		require.NoError(t, err)
 		if len(frame.Content) == 0 {
@@ -216,7 +216,7 @@ func TestSignedPartialCancelRetainsLatestBoundSequence(t *testing.T) {
 func TestSignedPartialDoesNotSilentlyReorderInterleavedParts(t *testing.T) {
 	t.Parallel()
 	// Arrange: another call appears inside the signed source sequence.
-	client, calls := geminiNativeFixture(
+	client, calls := vertexPartialFixture(
 		t,
 		`{"candidates":[{"content":{"parts":[{"functionCall":{"id":"a","name":"lookup","willContinue":true},"thoughtSignature":"c2ln"}]}}]}`,
 		functionEvent(`{"id":"b","name":"other","args":{}}`),
@@ -224,7 +224,7 @@ func TestSignedPartialDoesNotSilentlyReorderInterleavedParts(t *testing.T) {
 		`{"candidates":[{"finishReason":"STOP"}]}`,
 	)
 	// Act.
-	stream := client.ExecuteStream(t.Context(), prompty.SimplePrompt("fixture"), prompty.StreamNative)
+	stream := client.ExecuteStream(t.Context(), partialFixtureExecution(), prompty.StreamNative)
 	for range stream.Events() {
 	}
 	status := stream.Status()

@@ -43,7 +43,11 @@ go get github.com/skosovsky/prompty/adapter/gemini
 ## Configuration
 
 - **API key / client:** create and inject a `google.golang.org/genai` client with `WithClient`. Checked `adapter.NewClient` performs preflight, translation, SDK execution and parsing. Raw SDK primitives remain available without checked guarantees.
-- **Default model:** `New()` uses `gemini-2.0-flash` as an example convenience, not capability evidence; select the deployed model explicitly with `WithModel`. Override with `WithModel(...)`, or set per execution via `exec.ModelOptions.Model`.
+An explicit max_tokens must fit a positive int32. Out-of-range values
+fail before generation, inline submission or file upload. Results require
+a consistent model and family across all original bindings.
+
+- **Model selection** requires `WithModel(id)` or a nonempty `ModelOptions.Model` on the request. The request wins. Missing or whitespace IDs fail before dispatch. On the Developer API use a bare ID, `models/<id>` or `tunedModels/<id>`. Vertex accepts qualified resources. The SDK embeds the ID in a URL. Use nonempty path segments and omit percent escapes, dot segments (including a dot before a semicolon), braces, doubled dots and URL delimiters (`?`, `#`, `&`, `:`, `\`). Bind the exact provider, endpoint and model. On an existing Developer resource, preserve the complete stored model identity, including nested names. The SDK can qualify an unprefixed name with `models/`. Never substitute a tuned model for a base model. See [migration and operator checks](../../docs/migration.md#explicit-model-selection).
 - **Provider settings:** use `PromptExecution.ModelOptions.ProviderSettings` for provider-specific options (e.g. `gemini_search_grounding` for grounding).
 
 ## Implemented mappings
@@ -52,7 +56,7 @@ ForcedTool maps to native ANY with a single allowed function name, never an inje
 
 Use caller-owned `WithProfiles(endpoint, profiles...)` for the actual injected transport/effective model. Required unknown support fails before dispatch; SDK mappings are not a universal model support catalog. See the [migration guide](../../docs/migration.md).
 
-`WithClient` alone no longer implies the default endpoint. Checked execution requires `WithProfiles(actualEndpoint)` even without capability profiles; configure the SDK URL from the same caller-owned value. Missing/blank binding fails before translation or dispatch. An execution override cannot replace this binding, and the adapter does not inspect SDK-private configuration.
+`WithClient` alone no longer implies the default endpoint. Checked execution requires `WithProfiles(actualEndpoint)` even without capability profiles; use the unprefixed SDK base URL for Developer and prefix the endpoint identity with `vertex+` for Vertex in WithProfiles and profile records. Keep the SDK URL unprefixed. URL-like identifiers containing a colon, slash or backslash must match that base URL. Use simple opaque names such as `caller.endpoint` only for bindings verified by the host. Missing/blank binding fails before translation or dispatch. An execution override cannot replace this binding, and the adapter does not inspect SDK-private configuration.
 
 - **Types:** `Translate` returns `*gemini.Request` (Model, Contents and Config); `ParseResponse(raw)` expects `*genai.GenerateContentResponse`. `StreamEvents` uses native GenerateContent SSE with no synchronous fallback; choose `StreamBuffered` explicitly for a synchronous call through the checked lifecycle. The old `ParseStreamChunk` API is removed: it lost ordered/signed parts and mislabeled complete tool snapshots as JSON fragments.
 - **Native stream:** caller profiles must declare endpoint/model native support. `StreamEventsForProfile` keeps checked state scope. The official SDK owns SSE framing and decoding. `WithResponsePayloadLimit` bounds the serialized SDK representation after decoding, not wire bytes or SDK allocation. Complete calls use `Args` snapshots; late usage/metadata remain available. Missing finish and SDK-reported read errors fail with retained partial content; the SDK also logs scanner failures (SDK-GENAI-LOG). Break/cancel stops SDK consumption without redispatch. Run `go test -run ExampleAdapter_StreamEvents` for the offline example.
@@ -65,7 +69,7 @@ Use caller-owned `WithProfiles(endpoint, profiles...)` for the actual injected t
 - **Model options:** `exec.ModelOptions` maps `Model`, `Temperature`, `MaxTokens`, `TopP`, and `Stop` into the request.
 - **Schema/state:** the strict typed-schema subset rejects unmapped fields instead of dropping them. Signed parts retain ordering and scoped continuation through explicit wire and `AssistantMessage`; default logging is not reusable continuation. Reasoning budget/level/visibility need a profile options schema; missing counters remain unknown rather than known zero.
 - **Cache control:** checked execution reports block markers as unsupported and implicit-prefix knowledge from the effective caller-owned profile; it never fabricates a hit or request field. Raw Translate rejects required unmapped intent. Explicit cache resource lifecycle is separate and not supplied by request controls.
-- **Helpers:** `prompty.StrictTextFromParts`, `prompty.JoinAdapterTextParts`.
+- Use `prompty.ExecuteAsText` for plain text. After a successful direct call, `response.CompletedText()` validates the outcome and text. For a stream, first consume every event and check for successful completion.
 
 See [pkg.go.dev](https://pkg.go.dev/github.com/skosovsky/prompty/adapter/gemini) for the full API.
 
@@ -113,12 +117,15 @@ There is no inline fallback, file store or cleanup worker. Inspect `Resources`
 and `SubmissionAttempted` on failure: a known input file is not a created job.
 
 Inspect explicitly to obtain the output reference, persist the scoped handle,
-then call Results with original input bindings. Downloads preserve original JSON
-and correlate by key. HTTP/read/close/size failures keep accepted prefix and mark
+then call Results with original input bindings. Downloads correlate by key. SourceJSON preserves the input record except
+when a candidate carries a continuation token. Those records are re-encoded
+without the credential before capture or export, preserving JSON numbers.
+File results with candidate checkpoints (including case variants and
+continuation_token) are incomplete. Only metering can survive on a mapped item. HTTP/read/close/size failures keep accepted prefix and mark
 download incomplete; missing/duplicate/unexpected keys are independently visible.
 Bodies close once, even on failure. Bounds default to 64 MiB total and 4 MiB per
 line, configurable explicitly; input cannot exceed the provider's file limit.
-Required original-source capture needs a file-port accuracy declaration.
+File capture requires a file-port accuracy declaration and supports at most semantic accuracy.
 `ExampleNewFileBatches` is a runnable local fixture, not live conformance.
 
 The [unified capability matrix](../../docs/provider-capability-matrix.md) records pinned SDKs, operation/backend limits, checked/raw guarantees and linked offline evidence. The [clear-break migration](../../docs/migration.md) covers accepted tasks38–43.
@@ -139,7 +146,7 @@ not endpoint or model capability evidence. Bind the actual SDK endpoint with
 preflight, including per-execution overrides. Vertex and OpenAI-compatible
 endpoints are not certified by these offline fixtures.
 
-Verified against `google.golang.org/genai v1.72.0`, its
+Verified against `google.golang.org/genai v1.85.0`, its
 `GenerateContentConfig.ResponseJsonSchema` / `FunctionDeclaration.ParametersJsonSchema`
 contracts, and the official [GenerateContent API](https://ai.google.dev/api/generate-content)
 and [structured output guide](https://ai.google.dev/gemini-api/docs/structured-output)
@@ -179,3 +186,75 @@ its existing schema compilation error, still before I/O. Direct translation and
 
 Output sends `application/json` and only `ResponseJsonSchema`; tools send only
 `ParametersJsonSchema`. Public native schema ports and structural admission remain supported. The SDK converts dynamic schema numbers through float64: large integers and precise decimals can round on HTTP serialization (SDK-GENAI-NUM). No extras hook restores those values. Final checked validation still uses the original exact schema, so request constraints and original validation can differ for affected numbers. Existing per-request options remain copied; the SDK client configuration copy can discard function-valued ExtrasRequestProvider hooks (SDK-GENAI-HOOK). Native mode never promises stronger numeric constraints than the pinned SDK exposes.
+
+For signed continuation state use checked execution. Wrappers must forward
+`adapter.ProfileResponseParser`. When parsing directly, pass the verified
+request profile to `ParseResponseForProfile`. An SDK response alone cannot
+confirm the requested model. Unbound signed state is rejected.
+
+Declare `application/json` in the profile's output MIME list for structured
+generation. Partial function arguments require native generation and cannot
+be set for cache creation. Cache reuse excludes Google Search as well as
+additional function declarations.
+
+For Vertex caches with a configured project and location, use a bare ID or
+an explicit publisher or project resource. The SDK qualifies `models/<id>`
+differently for cache creation and generation. Create and reuse reject that
+form, including restored handles. With a collection-scoped base URL supply
+a full `projects/…` resource so generation keeps the same project prefix.
+
+### Explicit long output
+
+With transport retries and redirects disabled by the host, a GenerateContent
+call (including buffered or native streaming) makes one model request.
+CONTINUATION means incomplete. Never execute tools or append this prefix to
+chat. To opt in, use Adapter.Start with an account binding, expiry, step limit
+and a budget reservation callback. After the call or stream terminates,
+obtain Step.Continuation and explicitly call Adapter.Resume with the same
+account and handle. Invoke each step once on the same immutable adapter and
+execution, with the same profile, mode, model, schema and output limit.
+Use ordinary Invoker middleware around each step. The host must keep the
+client, credentials, transport and runtime policies stable for the run.
+
+The handle is process-local and single-use. No persistence, wire export,
+capture or recovery from thought signatures is supported. Discard old
+incomplete output without a handle. Restart only with fresh authorization.
+Each resumed result replaces the previous preview, including streamed
+content. Validate the complete document once. Usage snapshots within one
+exchange are cumulative. Only counters known on every exchange have an
+exact total. Reserve the worst-case cost before sending even if previous
+usage is unknown. Local SDK fixtures do not establish provider availability.
+
+Use the same execution on every step. Here `reserve` is a host function
+of type `func(context.Context, int, prompty.Usage) bool`. It authorizes
+the next exchange using the 1-based step and spend so far. The account
+reference is a stable non-secret ID. Supply the same cache account when set.
+
+```go
+step := provider.Start(account, gemini.GenerationLimits{
+    MaxSteps: 3, ExpiresAt: time.Now().Add(time.Minute), Reserve: reserve,
+})
+for {
+    result, err := prompty.Chain(step, middleware...).Execute(ctx, exec)
+    if result == nil || result.Outcome != prompty.OutcomeIncomplete {
+        return result, err
+    }
+    if err != nil && !gemini.IsContinuationOutcome(err) {
+        return result, err
+    }
+    handle, unavailable := step.Continuation()
+    if unavailable != nil {
+        return result, errors.Join(err, unavailable)
+    }
+    step = provider.Resume(account, handle)
+}
+```
+
+For streaming, fully consume Events and inspect Status before requesting
+the handle. A schema on an incomplete response can produce OutcomeError.
+Check the error returned by the outermost middleware. A joined failure must stop the loop, even if it also contains an incomplete outcome. Never retry a rejected step.
+Reservation consumes a previous handle even on denial. For monetary limits
+reserve the maximum cost including input and any separately billed thinking.
+Use the earlier of your policy deadline and any known provider expiry.
+See [the exchange contract](../../docs/provider-exchange-contract.md#explicit-long-output)
+for token, partial-output and usage rules.

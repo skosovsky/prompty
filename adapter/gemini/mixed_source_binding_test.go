@@ -42,7 +42,7 @@ func TestCallerHTTPBodyCannotRestoreLostSDKPrecision(t *testing.T) {
 				1,
 			)
 		}
-		response, err := New().ParseResponse(raw)
+		response, err := New().ParseResponseForProfile(raw, prompty.ProfileIdentity{Provider: "gemini", Endpoint: "https://fixture.invalid", Model: "fixture"})
 		require.NoError(t, err)
 		require.Equal(t, `{"number":9007199254740992,"ordinary":1}`, response.Content[0].(prompty.ToolCallPart).Args)
 	}

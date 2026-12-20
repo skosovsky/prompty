@@ -26,7 +26,7 @@ func newResponseCapture(
 ) (*responseCapture, error) {
 	coverage := prompty.CaptureCoverage{
 		PhysicalAttempts: false,
-		SDKBuild:         adapter.DependencyBuildIdentity("github.com/openai/openai-go/v3"),
+		SDKBuild:         adapter.DependencyBuildIdentity("github.com/openai/openai-go/v4"),
 		Stages:           make(map[prompty.CaptureStage]prompty.CaptureAccuracy),
 	}
 	for _, stage := range []prompty.CaptureStage{prompty.CaptureExecution, prompty.CaptureTranslatedRequest,

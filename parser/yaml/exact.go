@@ -7,7 +7,7 @@ import (
 	"regexp"
 	"strings"
 
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v4"
 )
 
 // exactMap preserves YAML numeric values at the JSON boundary.
@@ -53,7 +53,7 @@ func exactYAMLValue(node *yaml.Node, active map[*yaml.Node]bool) (any, error) {
 		return values, nil
 	case yaml.ScalarNode:
 		return exactYAMLScalar(node)
-	case yaml.DocumentNode:
+	case yaml.DocumentNode, yaml.StreamNode:
 		fallthrough
 	default:
 		return nil, fmt.Errorf("line %d: unsupported YAML node", node.Line)
@@ -67,7 +67,7 @@ var yamlIntegerToken = regexp.MustCompile(`^[+-]?(?:0[xX][0-9a-fA-F_]+|0[oO][0-7
 var yamlDecimalToken = regexp.MustCompile(`^[+-]?(?:[0-9][0-9_]*(?:\.[0-9_]*)?|\.[0-9_]+)(?:[eE][+-]?[0-9_]+)?$`)
 
 func exactYAMLScalar(node *yaml.Node) (any, error) {
-	// yaml.v3 falls back to string when its numeric resolver overflows. Recover
+	// The YAML resolver falls back to string when its numeric resolver overflows. Recover
 	// plain numeric tokens without reinterpreting quoted or explicitly tagged strings.
 	if node.Tag == yamlStringTag && node.Style == 0 {
 		copyNode := *node

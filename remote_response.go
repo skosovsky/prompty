@@ -119,11 +119,12 @@ type RemoteResponseStreamer interface {
 }
 
 func ValidateRemoteResponseHandle(handle RemoteResponseHandle) error {
-	if handle.Format != RemoteResponseWireFormat || ValidateEndpointIdentity(handle.Identity.Endpoint) != nil {
+	if !validSelectedModel(handle.Identity) || handle.Format != RemoteResponseWireFormat ||
+		ValidateEndpointIdentity(handle.Identity.Endpoint) != nil {
 		return ErrRemoteResponse
 	}
-	for _, value := range []string{handle.Identity.Provider, handle.Identity.Model, handle.AccountBinding, handle.ProviderID} {
-		if strings.TrimSpace(value) == "" {
+	for _, value := range []string{handle.Identity.Provider, handle.Identity.Endpoint, handle.Identity.Model, handle.AccountBinding, handle.ProviderID} {
+		if !validBindingText(value) {
 			return ErrRemoteResponse
 		}
 	}
@@ -144,7 +145,7 @@ func ValidateRemoteResponseHandle(handle RemoteResponseHandle) error {
 	}
 	seen := make(map[string]bool)
 	for _, kind := range handle.HostedTools {
-		if strings.TrimSpace(kind) == "" || seen[kind] {
+		if !validBindingText(kind) || seen[kind] {
 			return ErrRemoteResponse
 		}
 		seen[kind] = true
@@ -155,7 +156,8 @@ func ValidateRemoteResponseHandle(handle RemoteResponseHandle) error {
 func validateRemoteResponseTools(handle RemoteResponseHandle) error {
 	for name, digest := range handle.ToolSchemaDigests {
 		decoded, err := hex.DecodeString(digest)
-		if strings.TrimSpace(name) == "" || err != nil || len(decoded) != 32 || strings.ToLower(digest) != digest {
+		if !validBindingText(name) || err != nil || len(decoded) != 32 ||
+			strings.ToLower(digest) != digest {
 			return ErrRemoteResponse
 		}
 	}
@@ -163,7 +165,7 @@ func validateRemoteResponseTools(handle RemoteResponseHandle) error {
 		return ErrRemoteResponse
 	}
 	for id, name := range handle.ToolCalls {
-		if strings.TrimSpace(id) == "" || handle.ToolSchemaDigests[name] == "" {
+		if !validBindingText(id) || handle.ToolSchemaDigests[name] == "" {
 			return ErrRemoteResponse
 		}
 	}

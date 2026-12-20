@@ -8,7 +8,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/openai/openai-go/v3/responses"
+	"github.com/openai/openai-go/v4/responses"
 	"github.com/stretchr/testify/require"
 
 	"github.com/skosovsky/prompty"
@@ -104,6 +104,7 @@ func TestResponseStreamHandleRejectsContradictions(t *testing.T) {
 	for _, source := range []string{
 		`{"id":"resp_other","model":"fixture","status":"completed"}`,
 		`{"id":"resp_fixture","model":"other","status":"completed"}`,
+		`{"id":"resp_fixture","model":"fixture","Model":"other","status":"completed"}`,
 		`{"id":"resp_fixture","model":"fixture","status":"future"}`,
 		`{"id":"resp_fixture","model":"fixture","status":"queued"}`,
 		`{"id":"resp_fixture","model":"fixture","status":"completed","status":"failed"}`,

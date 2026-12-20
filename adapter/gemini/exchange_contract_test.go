@@ -78,7 +78,7 @@ func TestGeminiHistoryCorrelationFailsWithoutGuessing(t *testing.T) {
 				execution = execution.AddMessage(prompty.ChatMessage{Role: prompty.RoleTool, Content: test.results})
 			}
 			// Act.
-			request, err := New().Translate(execution)
+			request, err := New(WithModel("fixture")).Translate(execution)
 			// Assert.
 			require.ErrorIs(t, err, adapter.ErrUnsupportedContentType)
 			require.Nil(t, request)

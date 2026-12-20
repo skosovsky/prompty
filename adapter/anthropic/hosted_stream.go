@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/anthropics/anthropic-sdk-go"
+	"github.com/anthropics/anthropic-sdk-go/v2"
 
 	"github.com/skosovsky/prompty"
 	"github.com/skosovsky/prompty/adapter"
@@ -108,7 +108,7 @@ func (s *messageStreamState) publishHostedPrefix(
 func (s *messageStreamState) finishHosted() (*prompty.ResponseChunk, error) {
 	//nolint:exhaustruct_v5 // SDK DTO: optional fields and unselected union arms stay zero.
 	msg := &anthropic.Message{
-		StopReason: anthropic.StopReason(s.finish),
+		StopReason: anthropic.StopReason(s.finish), StopSequence: s.stopSequence,
 	}
 	for index := range int64(len(s.blocks)) {
 		block := s.blocks[index]
@@ -141,7 +141,7 @@ func (s *messageStreamState) finishHosted() (*prompty.ResponseChunk, error) {
 		Finalizations:           nil,
 		Annotations:             nil,
 		MessageAnnotations:      nil,
-		ContinuationUnavailable: false,
+		ContinuationUnavailable: parsed.ContinuationUnavailable,
 		Usage: prompty.Usage{
 			PromptTokens:              0,
 			CompletionTokens:          0,
@@ -288,7 +288,7 @@ func (b *messageStreamBlock) finalPart(index int64, chunk *prompty.ResponseChunk
 func (b *messageStreamBlock) validatePrivateStart() error {
 	allowed := []string{wireType, wireThinking, wireSignature}
 	if b.kind == wireRedactedThinking {
-		allowed = []string{wireType, "data"}
+		allowed = []string{wireType, wireData}
 	}
 	raw, _ := json.Marshal(b.source)
 	fields, err := hostedObject(raw, allowed...)

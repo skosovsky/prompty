@@ -228,3 +228,46 @@ func contradictionFinalizationEvents(scenario string) []*ResponseChunk {
 	}
 	return events
 }
+
+func TestSingleFragmentFinalizationIsIsolatedAndAtomic(t *testing.T) {
+	t.Parallel()
+	for _, invalid := range []bool{false, true} {
+		// Arrange
+		policy := &CachePolicy{Controls: JSONDocument("{}")}
+		original := TextPart{Text: "a", CachePolicy: policy}
+		final := &TextPart{Text: "a", CachePolicy: policy}
+		second := "b"
+		if invalid {
+			second = "changed"
+		}
+		stream := finalizationFixture([]*ResponseChunk{
+			{
+				Kind:     StreamDelta,
+				Identity: StreamIdentity{PartIDs: []string{"a", "b"}},
+				Content:  []ContentPart{original, TextPart{Text: "b"}},
+			},
+			{Kind: StreamFinish, Outcome: OutcomeCompleted, Finalizations: []StreamPartFinalization{
+				{PartID: "a", Content: final}, {PartID: "b", Content: TextPart{Text: second}},
+			}},
+		}, nil)
+		// Act
+		for event := range stream.Events() {
+			if len(event.Finalizations) > 0 {
+				event.Finalizations[0].Content.(*TextPart).CachePolicy.Controls[0] = 'x'
+			}
+		}
+		final.Text = "changed"
+		policy.Controls[0] = 'x'
+		status := stream.Status()
+		// Assert
+		require.Equal(t, []string{"a", "b"}, status.Identity.PartIDs)
+		want := TextPart{Text: "a", CachePolicy: &CachePolicy{Controls: JSONDocument("{}")}}
+		if invalid {
+			require.ErrorIs(t, status.Err, ErrStreamProtocol)
+			require.Equal(t, want, status.Result.Content[0])
+		} else {
+			require.NoError(t, status.Err)
+			require.Equal(t, &want, status.Result.Content[0])
+		}
+	}
+}

@@ -366,7 +366,15 @@ func TestRemoteStreamingSnapshotsRequestBeforeConsumption(t *testing.T) {
 		),
 		result: nil,
 	}
-	manager := WrapResponseStreaming(responseStreamingFixture{original}, option)
+	var projected Observation
+	manager := WrapResponseStreaming(
+		responseStreamingFixture{original},
+		option,
+		WithProjection(func(_ context.Context, obs Observation) []attribute.KeyValue {
+			projected = obs
+			return nil
+		}),
+	)
 	// Act.
 	stream := manager.CreateStream(context.Background(), prompty.RemoteResponseRequest{Execution: execution})
 	execution.ModelOptions.Model = "mutated"
@@ -377,8 +385,10 @@ func TestRemoteStreamingSnapshotsRequestBeforeConsumption(t *testing.T) {
 	spans := exporter.GetSpans()
 	require.Len(t, spans, 1)
 	text := fmt.Sprint(spans[0].Attributes)
-	require.Contains(t, text, "selected")
-	require.Contains(t, text, "observed")
+	require.Equal(t, "selected", projected.RequestModel)
+	require.Equal(t, "observed", projected.ResponseModel)
+	require.NotContains(t, text, "selected")
+	require.NotContains(t, text, "observed")
 	require.NotContains(t, text, "mutated")
 }
 
@@ -450,9 +460,9 @@ func TestRemoteRetrievalKeepsGenerationMetadataWithoutRecountingUsage(t *testing
 			spans := exporter.GetSpans()
 			require.Len(t, spans, 1)
 			attrs := spanAttributes(spans[0])
-			require.Equal(t, "observed", attrs["gen_ai.response.model"])
+			require.NotContains(t, attrs, "gen_ai.response.model")
 			require.Equal(t, "refusal", attrs["prompty.outcome"])
-			require.Equal(t, []string{"refusal"}, attrs["gen_ai.response.finish_reasons"])
+			require.NotContains(t, attrs, "gen_ai.response.finish_reasons")
 			require.Equal(t, "completed", attrs["prompty.resource.status"])
 			require.Equal(t, "capture_failure", attrs["error.type"])
 			for key := range attrs {

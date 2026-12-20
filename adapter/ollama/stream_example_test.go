@@ -33,18 +33,21 @@ func ExampleAdapter_StreamEvents() {
 		WithProfiles(server.URL, profile)))
 	stream := client.ExecuteStream(context.Background(), prompty.SimplePrompt("hello"), prompty.StreamNative)
 	defer stream.Close()
-	for frame, err := range stream.Events() {
-		if err != nil {
-			fmt.Println(err)
+	for _, streamErr := range stream.Events() {
+		if streamErr != nil {
 			return
 		}
-		for _, part := range frame.Content {
-			if text, ok := part.(prompty.TextPart); ok {
-				fmt.Println(text.Text)
-			}
-		}
 	}
-	fmt.Println(stream.Status().State, stream.Status().Result.Usage.TotalTokens)
+	status := stream.Status()
+	if status.State != prompty.StreamCompleted {
+		return
+	}
+	text, textErr := status.Result.CompletedText()
+	if textErr != nil {
+		return
+	}
+	fmt.Println(text)
+	fmt.Println(status.State, status.Result.Usage.TotalTokens)
 	// Output:
 	// hello
 	// completed 4

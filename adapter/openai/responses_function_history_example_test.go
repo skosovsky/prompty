@@ -13,7 +13,7 @@ import (
 
 func ExampleNewResponses_toolResults() {
 	// Offline transport; the host supplies results, not an automatic agent loop.
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		if strings.Contains(string(body), "function_call_output") {
 			writeResponseFixture(w, "completed", "Document found")
@@ -32,7 +32,15 @@ func ExampleNewResponses_toolResults() {
 	if err != nil {
 		panic(err)
 	}
-	call := created.Response.Content[0].(prompty.ToolCallPart)
+	if created.Handle.Status != prompty.RemoteResponseCompleted ||
+		created.Response.Outcome != prompty.OutcomeToolCalls ||
+		len(created.Response.Content) != 1 {
+		return
+	}
+	call, ok := created.Response.Content[0].(prompty.ToolCallPart)
+	if !ok {
+		return
+	}
 	// Persist/restore the scoped handle as needed. Inspect errors before using calls.
 	// Instructions and current tools remain explicit; this call declares none.
 	next := prompty.NewExecution([]prompty.ChatMessage{{
@@ -51,6 +59,10 @@ func ExampleNewResponses_toolResults() {
 	if err != nil {
 		panic(err)
 	}
-	fmt.Println(continued.Response.Content[0].(prompty.TextPart).Text)
+	text, textErr := continued.Response.CompletedText()
+	if textErr != nil {
+		return
+	}
+	fmt.Println(text)
 	// Output: Document found
 }

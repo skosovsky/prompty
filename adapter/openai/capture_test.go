@@ -10,8 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
+	"github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
 	"github.com/stretchr/testify/require"
 
 	"github.com/skosovsky/prompty"
@@ -48,13 +48,17 @@ func TestBufferedCaptureUsesTheSameStreamIdentityAndOneTerminal(t *testing.T) {
 	t.Parallel()
 	// Arrange: the underlying provider request remains synchronous, but canonical closeout belongs to the handle.
 	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		calls.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, captureResponseFixture)
 	}))
 	defer server.Close()
-	sdk := openai.NewClient(option.WithBaseURL(server.URL), option.WithAPIKey("fixture"))
+	sdk := openai.NewClient(
+		option.WithHTTPClient(server.Client()),
+		option.WithBaseURL(server.URL),
+		option.WithAPIKey("fixture"),
+	)
 	client := adapter.NewClient(New(WithClient(&sdk), WithModel("fixture"), WithProfiles(server.URL)))
 	var records []prompty.CaptureRecord
 	exec := prompty.SimplePrompt("fixture")
@@ -108,13 +112,17 @@ func TestBufferedCaptureFailureKeepsPartialIdentityWithoutDuplicateCloseout(t *t
 			t.Parallel()
 			// Arrange: required sink failure before/after dispatch must not replay or create a second terminal record.
 			var calls atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				calls.Add(1)
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = io.WriteString(w, captureResponseFixture)
 			}))
 			defer server.Close()
-			sdk := openai.NewClient(option.WithBaseURL(server.URL), option.WithAPIKey("fixture"))
+			sdk := openai.NewClient(
+				option.WithHTTPClient(server.Client()),
+				option.WithBaseURL(server.URL),
+				option.WithAPIKey("fixture"),
+			)
 			client := adapter.NewClient(New(WithClient(&sdk), WithModel("fixture"), WithProfiles(server.URL)))
 			sentinel := errors.New("fixture required sink failure")
 			recordedTerminals := 0
@@ -165,13 +173,17 @@ func TestCheckedSyncCaptureSeparatesStagesAndPreservesProviderJSON(t *testing.T)
 	t.Parallel()
 	// Arrange.
 	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		calls.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, captureResponseFixture)
 	}))
 	defer server.Close()
-	sdk := openai.NewClient(option.WithBaseURL(server.URL), option.WithAPIKey("private-credential"))
+	sdk := openai.NewClient(
+		option.WithHTTPClient(server.Client()),
+		option.WithBaseURL(server.URL),
+		option.WithAPIKey("private-credential"),
+	)
 	client := adapter.NewClient(New(WithClient(&sdk), WithModel("fixture"), WithProfiles(server.URL)))
 	var records []prompty.CaptureRecord
 	exec := prompty.SimplePrompt("fixture")
@@ -194,7 +206,7 @@ func TestCheckedSyncCaptureSeparatesStagesAndPreservesProviderJSON(t *testing.T)
 	require.Len(t, records, 5)
 	require.True(t, response.Diagnostics.Capture.Complete)
 	require.True(t, response.Diagnostics.Capture.Closed)
-	require.Contains(t, response.Diagnostics.Capture.SDKBuild, "github.com/openai/openai-go/v3@")
+	require.Contains(t, response.Diagnostics.Capture.SDKBuild, "github.com/openai/openai-go/v4@")
 	var canonical, translated map[string]any
 	require.NoError(t, json.Unmarshal(records[0].Projection.Payload, &canonical))
 	require.NoError(t, json.Unmarshal(records[1].Projection.Payload, &translated))
@@ -224,14 +236,18 @@ func TestRequiredSyncCaptureFailureDoesNotReplayOrLoseKnownResponse(t *testing.T
 			t.Parallel()
 			// Arrange.
 			var calls atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				calls.Add(1)
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = io.WriteString(w, captureResponseFixture)
 			}))
 			defer server.Close()
-			sdk := openai.NewClient(option.WithBaseURL(server.URL), option.WithAPIKey("fixture"))
-			client := adapter.NewClient(New(WithClient(&sdk), WithProfiles(server.URL)))
+			sdk := openai.NewClient(
+				option.WithHTTPClient(server.Client()),
+				option.WithBaseURL(server.URL),
+				option.WithAPIKey("fixture"),
+			)
+			client := adapter.NewClient(New(WithModel("fixture"), WithClient(&sdk), WithProfiles(server.URL)))
 			stage := prompty.CaptureExecution
 			if after {
 				stage = prompty.CaptureProviderResponse
@@ -279,12 +295,16 @@ func TestRequiredUnsupportedCaptureDoesNotDispatch(t *testing.T) {
 	} {
 		// Arrange.
 		var calls atomic.Int32
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			calls.Add(1)
 			http.Error(w, "must not dispatch", http.StatusInternalServerError)
 		}))
-		sdk := openai.NewClient(option.WithBaseURL(server.URL), option.WithAPIKey("fixture"))
-		client := adapter.NewClient(New(WithClient(&sdk), WithProfiles(server.URL)))
+		sdk := openai.NewClient(
+			option.WithHTTPClient(server.Client()),
+			option.WithBaseURL(server.URL),
+			option.WithAPIKey("fixture"),
+		)
+		client := adapter.NewClient(New(WithModel("fixture"), WithClient(&sdk), WithProfiles(server.URL)))
 		exec := prompty.SimplePrompt("fixture")
 		exec.Requirements.Capture = requirement
 		exec.Capture = &prompty.CaptureBinding{Projector: captureFixtureProjector{},

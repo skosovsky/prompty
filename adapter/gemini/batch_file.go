@@ -100,7 +100,7 @@ func (b *Batches) submitFile(ctx context.Context, input prompty.BatchSubmitReque
 		if err != nil {
 			return nil, err
 		}
-		if len(handle.Items) > 0 && prepared.Diagnostics.Profile.Model != handle.Items[0].Identity.Model {
+		if len(handle.Items) > 0 && prepared.Diagnostics.Profile != handle.Items[0].Identity {
 			return nil, prompty.ErrBatchScope
 		}
 		if item.OriginalID == "" {
@@ -284,9 +284,9 @@ func encodeFileGeneration(
 	if err != nil {
 		return nil, errors.Join(prompty.ErrBatch, ctx.Err())
 	}
-	cfg := *request.Config
+	cfg := copyNativeRequest(request).Config
 	// SDK-GENAI-NUM: use the official converter as-is; no request-body rewrite.
-	_, err = isolated.Models.GenerateContent(ctx, request.Model, request.Contents, &cfg)
+	_, err = isolated.Models.GenerateContent(ctx, request.Model, request.Contents, cfg)
 	if err != nil || !json.Valid(encoder.payload) {
 		return nil, errors.Join(prompty.ErrBatch, ctx.Err())
 	}

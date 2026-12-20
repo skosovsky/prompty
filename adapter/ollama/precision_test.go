@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/skosovsky/prompty/localtools"
+
 	"github.com/ollama/ollama/api"
 	"github.com/stretchr/testify/require"
 
@@ -37,22 +39,22 @@ func TestSDKSchemaFailurePreventsToolHandler(t *testing.T) {
 	}
 	client := adapter.NewClient(New(WithModel("fixture"), WithClient(api.NewClient(endpoint, server.Client())),
 		WithProfiles(server.URL, profile)))
-	registry := prompty.NewTypedToolRegistry()
+	registry := localtools.NewTypedToolRegistry()
 	invoked := 0
-	tool, err := prompty.NewTypedTool("lookup", func(_ context.Context, _ struct {
+	tool, err := localtools.NewTypedTool("lookup", func(_ context.Context, _ struct {
 		ID int64 `json:"id"`
 	}) (string, error) {
 		invoked++
 		return "must not execute", nil
 	})
 	require.NoError(t, err)
-	require.NoError(t, prompty.RegisterTool(registry, tool))
+	require.NoError(t, localtools.RegisterTool(registry, tool))
 	execution := prompty.SimplePrompt("fixture")
 	execution.Tools = []prompty.ToolDefinition{{Name: "lookup",
 		Parameters: prompty.JSONDocument(`{"type":"object","properties":{"id":{"type":"integer"}},"required":["id"]}`),
 	}}
 	// Act.
-	_, err = prompty.ExecuteWithTypedTools(context.Background(), client, execution, registry)
+	_, err = localtools.ExecuteWithTypedTools(context.Background(), client, execution, registry)
 	// Assert.
 	require.ErrorIs(t, err, prompty.ErrSchemaMismatch)
 	require.Equal(t, int32(1), calls.Load())

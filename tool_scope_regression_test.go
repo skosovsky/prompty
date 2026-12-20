@@ -2,7 +2,7 @@ package prompty
 
 import (
 	"context"
-	"encoding/json"
+
 	"iter"
 	"strings"
 	"testing"
@@ -28,19 +28,13 @@ func TestToolCompilerSourceMutationRejectedBeforeModel(t *testing.T) {
 	)
 	require.NoError(t, err)
 	execution.Validator = mutatingBoundaryCompiler{}
-	calls := 0
-	invoker := &scriptedInvoker{generate: func(context.Context, *PromptExecution) (*Response, error) {
-		calls++
-		return NewResponse([]ContentPart{TextPart{Text: "ok"}}), nil
-	}}
-	// Act.
-	result, err := ExecuteWithTypedTools(context.Background(), invoker, execution, NewTypedToolRegistry())
-	// Assert: no changed schema can cross dispatch, or alter the original snapshot.
+	// Act
+	result, err := PrepareToolAdmission(t.Context(), execution)
+	// Assert
 	require.ErrorIs(t, err, ErrSchemaUnsupported)
-	require.Zero(t, calls)
+	require.Nil(t, result)
 	require.NoError(t, ValidateExecutionToolScope(execution))
-	require.NoError(t, ValidateExecutionToolScope(result))
-	require.Equal(t, JSONDocument(`{"type":"object"}`), result.Tools[0].Parameters)
+	require.Equal(t, JSONDocument(`{"type":"object"}`), execution.Tools[0].Parameters)
 }
 
 type scopeBoundaryOutput struct {
@@ -121,42 +115,4 @@ func TestCoreHelpersRecheckBoundScopeWithBYOTInvoker(t *testing.T) {
 			)
 		}
 	}
-}
-
-type cancelingBoundaryInvoker struct {
-	cancel context.CancelFunc
-	calls  int
-}
-
-func (*cancelingBoundaryInvoker) ValidateToolCall(string, string) error { return nil }
-func (invoker *cancelingBoundaryInvoker) InvokeTool(context.Context, string, string) (json.RawMessage, error) {
-	invoker.calls++
-	invoker.cancel()
-	return json.RawMessage(`"written"`), nil
-}
-func TestCustomToolInvokerCancellationMarksRetainedResult(t *testing.T) {
-	t.Parallel()
-	// Arrange: a BYOT invoker returns success after completing its side effect and canceling.
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	tools := &cancelingBoundaryInvoker{cancel: cancel}
-	execution := SimplePrompt("work")
-	execution.Tools = []ToolDefinition{{Name: "write"}}
-	invoker := &scriptedInvoker{generate: func(context.Context, *PromptExecution) (*Response, error) {
-		return NewResponse(
-			[]ContentPart{
-				ToolCallPart{ID: "first", Name: "write", Args: "{}"},
-				ToolCallPart{ID: "second", Name: "write", Args: "{}"},
-			},
-		), nil
-	}}
-	// Act.
-	result, err := ExecuteWithTypedTools(ctx, invoker, execution, tools)
-	// Assert: registry-independent invocation status is consistent with cancellation.
-	require.ErrorIs(t, err, context.Canceled)
-	require.Equal(t, 1, tools.calls)
-	require.Len(t, result.Messages, 3)
-	part := result.Messages[2].Content[0].(ToolResultPart)
-	require.True(t, part.IsError)
-	require.Equal(t, "written", mustTextFromParts(t, part.Content))
 }

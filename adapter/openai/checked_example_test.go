@@ -7,8 +7,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 
-	"github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
+	"github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
 
 	"github.com/skosovsky/prompty"
 	"github.com/skosovsky/prompty/adapter"
@@ -17,7 +17,7 @@ import (
 
 func ExampleAdapter_checkedStreamAndPersistence() {
 	// Arrange: an injected local SDK transport, not live model support evidence.
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hello\"}}]}\n\n"+
 			"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n"+
@@ -25,7 +25,11 @@ func ExampleAdapter_checkedStreamAndPersistence() {
 			"data: [DONE]\n\n")
 	}))
 	defer server.Close()
-	sdk := openai.NewClient(option.WithBaseURL(server.URL), option.WithAPIKey("fixture"))
+	sdk := openai.NewClient(
+		option.WithHTTPClient(server.Client()),
+		option.WithBaseURL(server.URL),
+		option.WithAPIKey("fixture"),
+	)
 	profile := prompty.CapabilityProfile{
 		Identity:     prompty.ProfileIdentity{Provider: "openai", Endpoint: server.URL, Model: "fixture"},
 		Provenance:   "local SDK/SSE fixture only",
@@ -43,6 +47,9 @@ func ExampleAdapter_checkedStreamAndPersistence() {
 		}
 	}
 	status := stream.Status()
+	if status.State != prompty.StreamCompleted {
+		return
+	}
 	wire, err := prompty.MarshalResponse(status.Result, prompty.WirePolicy{State: prompty.StatePreserve})
 	if err != nil {
 		panic(err)
@@ -62,7 +69,11 @@ func ExampleAdapter_checkedStreamAndPersistence() {
 	continuation := execution.AddMessage(message)
 	// Assert: unknown prompt/completion counters remain unknown after persistence.
 	fmt.Println(status.State)
-	fmt.Println(restored.Content[0].(prompty.TextPart).Text)
+	text, textErr := restored.CompletedText()
+	if textErr != nil {
+		return
+	}
+	fmt.Println(text)
 	fmt.Println(restored.Usage.Availability(), restored.Usage.TotalTokens)
 	fmt.Println("messages:", len(continuation.Messages))
 	// Output:

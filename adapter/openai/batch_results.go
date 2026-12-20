@@ -38,7 +38,7 @@ func (b *Batches) resultBindings(
 		if exec == nil {
 			return nil, prompty.ErrBatchScope
 		}
-		working, err := b.itemExecution(exec, prompty.CapabilityBatchResults)
+		working, err := b.itemExecution(exec, prompty.CapabilityBatchResults, binding.Identity.Model)
 		if err != nil {
 			return nil, err
 		}
@@ -62,7 +62,7 @@ func (b *Batches) resultBindings(
 	return prepared, nil
 }
 
-//nolint:cyclop,funlen,gocognit // Ordered provider protocol checks preserve capture, partial-result and terminal-state semantics.
+//nolint:funlen,gocognit // Ordered provider protocol checks preserve capture, partial-result and terminal-state semantics.
 func (b *Batches) Results(
 	ctx context.Context,
 	handle prompty.BatchHandle,
@@ -117,7 +117,7 @@ func (b *Batches) Results(
 	}
 	capture, err := adapter.NewBatchCapture(
 		"openai.batch.results",
-		"github.com/openai/openai-go/v3",
+		"github.com/openai/openai-go/v4",
 		handle.Items[0].Identity,
 		options.Options,
 	)
@@ -148,7 +148,7 @@ func (b *Batches) Results(
 		}
 		capture.MarkDispatched()
 		file, downloadErr := b.files.Download(ctx, resource)
-		if downloadErr != nil || file == nil || file.Body == nil {
+		if downloadErr != nil || !usableDownload(file) {
 			if file != nil && file.Body != nil {
 				_ = file.Body.Close()
 			}

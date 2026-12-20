@@ -1,7 +1,6 @@
 package prompty
 
 import (
-	"context"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -44,16 +43,6 @@ func TestIDlessToolCorrelationRequiresCheckedUniqueNames(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			// Arrange: caller invoker supplies checked profile evidence, not fabricated IDs.
-			invoked := 0
-			registry := NewTypedToolRegistry()
-			for _, name := range []string{"lookup", "weather"} {
-				tool, err := NewTypedTool(
-					name,
-					func(_ context.Context, _ struct{}) (string, error) { invoked++; return "fixture", nil },
-				)
-				require.NoError(t, err)
-				require.NoError(t, RegisterTool(registry, tool))
-			}
 			execution := SimplePrompt("fixture")
 			execution.Tools = []ToolDefinition{{Name: "lookup"}, {Name: "weather"}}
 			execution.Requirements.Capabilities = []string{CapabilityToolNameCorrelation}
@@ -69,25 +58,18 @@ func TestIDlessToolCorrelationRequiresCheckedUniqueNames(t *testing.T) {
 			if test.mutate != nil {
 				test.mutate(execution, response)
 			}
-			invoker := &scriptedInvoker{
-				generate: func(context.Context, *PromptExecution) (*Response, error) { return response, nil },
-			}
-			// Act.
-			updated, err := ExecuteWithTypedTools(context.Background(), invoker, execution, registry)
-			// Assert: the whole batch is admitted/rejected before any local side effect.
+			// Act
+			calls, err := AdmitToolCalls(t.Context(), execution, response, acceptCalls{})
+			// Assert
 			if !test.allowed {
 				require.ErrorIs(t, err, ErrToolScope)
-				require.Zero(t, invoked)
+				require.Nil(t, calls)
 				return
 			}
 			require.NoError(t, err)
-			require.Equal(t, 2, invoked)
-			for i, name := range []string{"lookup", "weather"} {
-				call := updated.Messages[1].Content[i].(ToolCallPart)
-				result := updated.Messages[i+2].Content[0].(ToolResultPart)
-				require.Empty(t, call.ID)
-				require.Empty(t, result.ToolCallID)
-				require.Equal(t, name, result.Name)
+			require.Len(t, calls, 2)
+			for _, c := range calls {
+				require.Empty(t, c.ID)
 			}
 		})
 	}

@@ -9,11 +9,11 @@ import (
 	"net/url"
 	"strings"
 
-	anthropicsdk "github.com/anthropics/anthropic-sdk-go"
-	anthropicoption "github.com/anthropics/anthropic-sdk-go/option"
+	anthropicsdk "github.com/anthropics/anthropic-sdk-go/v2"
+	anthropicoption "github.com/anthropics/anthropic-sdk-go/v2/option"
 	"github.com/ollama/ollama/api"
-	openaisdk "github.com/openai/openai-go/v3"
-	openaioption "github.com/openai/openai-go/v3/option"
+	openaisdk "github.com/openai/openai-go/v4"
+	openaioption "github.com/openai/openai-go/v4/option"
 	"google.golang.org/genai"
 
 	"github.com/skosovsky/prompty"
@@ -25,7 +25,7 @@ import (
 )
 
 func main() {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		var body string
 		switch {
@@ -53,7 +53,7 @@ func main() {
 	}
 	clients := []struct {
 		name   string
-		client prompty.Invoker
+		client prompty.SyncInvoker
 	}{
 		{"ollama", adapter.NewClient(ollama.New(ollama.WithClient(api.NewClient(endpoint, server.Client())), ollama.WithModel("fixture"), ollama.WithProfiles(server.URL)))},
 		{"gemini", adapter.NewClient(gemini.New(gemini.WithClient(ge), gemini.WithModel("fixture"), gemini.WithProfiles(server.URL)))},
@@ -61,12 +61,8 @@ func main() {
 		{"anthropic", adapter.NewClient(anthropic.New(anthropic.WithClient(&an), anthropic.WithModel("fixture"), anthropic.WithProfiles(server.URL)))},
 	}
 	for _, entry := range clients {
-		response, callErr := entry.client.Execute(context.Background(), prompty.SimplePrompt("fixture"))
-		if callErr != nil {
-			panic(callErr)
-		}
-		text, textErr := prompty.StrictTextFromParts(response.Content)
-		if textErr != nil || text != "ok" || response.Outcome != prompty.OutcomeCompleted {
+		text, textErr := prompty.ExecuteAsText(context.Background(), entry.client, prompty.SimplePrompt("fixture"))
+		if textErr != nil || text != "ok" {
 			panic("unexpected canonical response")
 		}
 		fmt.Println(entry.name + ": ok")

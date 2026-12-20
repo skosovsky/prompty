@@ -36,8 +36,8 @@
 // # Custom adapters
 //
 // ProviderAdapter supplies Translate, Execute and ParseResponse. Checked clients
-// additionally require RuntimeDescriber with effective endpoint/default model;
-// optional ports declare actual schema mapping, native source, capture hooks and
+// additionally require RuntimeDescriber with an endpoint and an explicit model on the adapter or request.
+// Optional ports declare actual schema mapping, native source, capture hooks and
 // provider-state validation/parsing. Overrides add knowledge, never missing code.
 // ParseResponse must preserve ordered parts, available counters, outcome and
 // supported annotations/state; empty content need not mean absent metadata.

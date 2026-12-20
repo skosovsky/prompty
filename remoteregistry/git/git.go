@@ -21,11 +21,10 @@ import (
 	"github.com/skosovsky/prompty/remoteregistry"
 )
 
-// Fetcher fetches YAML/JSON manifests from a Git repository (clone on first use, then pull).
-// Implements remoteregistry.Fetcher. Call Close to remove the local clone.
 var _ remoteregistry.Fetcher = (*Fetcher)(nil)
 
-// Fetcher holds repo URL, clone options, and local path.
+// Fetcher reads manifests from a Git checkout. Close releases the checkout
+// and deletes temporary clones. See WithCloneDir for persistent clones.
 type Fetcher struct {
 	repoURL   string
 	branch    string
@@ -264,28 +263,12 @@ func (g *Fetcher) ensureClone(ctx context.Context) error {
 		return err
 	}
 	if g.repo != nil {
-		// file:// selects a frozen local checkout; other URLs refresh on each operation.
-		if !strings.HasPrefix(g.repoURL, "file://") {
-			wt, err := g.repo.Worktree()
-			if err != nil {
-				return fmt.Errorf("worktree: %w", err)
-			}
-			pullOpts := &git.PullOptions{}
-			if g.authToken != "" {
-				pullOpts.Auth = &http.BasicAuth{
-					Username: "x-access-token",
-					Password: g.authToken,
-				}
-			}
-			err = wt.PullContext(ctx, pullOpts)
-			if contextErr := ctx.Err(); contextErr != nil {
-				return errors.Join(contextErr, err)
-			}
-			if err != nil && !errors.Is(err, git.NoErrAlreadyUpToDate) {
-				return fmt.Errorf("refresh: %w", err)
+		if g.cloneDir != "" {
+			if err := g.validatePersistentCheckout(g.repo); err != nil {
+				return err
 			}
 		}
-		return ctx.Err()
+		return g.refresh(ctx)
 	}
 	opened := false
 	var repo *git.Repository
@@ -299,6 +282,8 @@ func (g *Fetcher) ensureClone(ctx context.Context) error {
 				err = g.validatePersistentCheckout(repo)
 			}
 			opened = true
+		} else if !errors.Is(statErr, fs.ErrNotExist) {
+			return fmt.Errorf("stat checkout: %w", statErr)
 		} else {
 			if mkErr := os.MkdirAll(g.cloneDir, 0o750); mkErr != nil {
 				return fmt.Errorf("mkdir clone dir: %w", mkErr)
@@ -333,14 +318,42 @@ func (g *Fetcher) ensureClone(ctx context.Context) error {
 	g.repo = repo
 	// A fresh clone already observes the remote. Persistent opens need refresh.
 	if opened {
-		return g.ensureClone(ctx)
+		return g.refresh(ctx)
+	}
+	return ctx.Err()
+}
+
+// file:// selects a frozen local checkout. Otherwise follow only the configured branch.
+func (g *Fetcher) refresh(ctx context.Context) error {
+	if !strings.HasPrefix(g.repoURL, "file://") {
+		wt, err := g.repo.Worktree()
+		if err != nil {
+			return fmt.Errorf("worktree: %w", err)
+		}
+		pullOpts := &git.PullOptions{ReferenceName: plumbing.NewBranchReferenceName(g.branch)}
+		if g.authToken != "" {
+			pullOpts.Auth = &http.BasicAuth{
+				Username: "x-access-token",
+				Password: g.authToken,
+			}
+		}
+		err = wt.PullContext(ctx, pullOpts)
+		if contextErr := ctx.Err(); contextErr != nil {
+			return errors.Join(contextErr, err)
+		}
+		if err != nil && !errors.Is(err, git.NoErrAlreadyUpToDate) {
+			return fmt.Errorf("refresh: %w", err)
+		}
 	}
 	return ctx.Err()
 }
 
 func (g *Fetcher) validatePersistentCheckout(repo *git.Repository) error {
 	head, err := repo.Head()
-	if err != nil || head.Name() != plumbing.NewBranchReferenceName(g.branch) {
+	if err != nil {
+		return fmt.Errorf("persistent checkout: read HEAD: %w", err)
+	}
+	if head.Name() != plumbing.NewBranchReferenceName(g.branch) {
 		return errors.New("persistent checkout: current branch differs from configured branch")
 	}
 	// An exact file:// reference to this checkout deliberately freezes local data.
@@ -353,7 +366,7 @@ func (g *Fetcher) validatePersistentCheckout(repo *git.Repository) error {
 	}
 	origin, err := repo.Remote("origin")
 	if err != nil {
-		return errors.New("persistent checkout: configured origin is unavailable")
+		return fmt.Errorf("persistent checkout: configured origin is unavailable: %w", err)
 	}
 	urls := origin.Config().URLs
 	if len(urls) != 1 || urls[0] != g.repoURL {

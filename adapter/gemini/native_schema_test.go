@@ -40,7 +40,7 @@ func nativeSchemaFixture(t *testing.T, answer string) (*Adapter, *atomic.Int64, 
 	profile := prompty.CapabilityProfile{
 		Identity:   prompty.ProfileIdentity{Provider: "gemini", Endpoint: server.URL, Model: "fixture"},
 		Provenance: "offline native schema wire fixture; not live conformance",
-		Capabilities: map[string]prompty.CapabilitySupport{
+		OutputMIME: []string{"application/json"}, Capabilities: map[string]prompty.CapabilitySupport{
 			prompty.CapabilityStructuredOutput: prompty.CapabilitySupported,
 			prompty.CapabilityTools:            prompty.CapabilitySupported,
 		},

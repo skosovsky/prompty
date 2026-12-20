@@ -26,7 +26,7 @@ func TestNullableReferenceLoweringRetainsOriginalNumericEnum(t *testing.T) {
 		Validator: prompty.NewJSONSchemaValidator(nil),
 	}
 	// Act.
-	compiled, err := prompty.CompileProviderSchema(request, New())
+	compiled, err := prompty.CompileProviderSchema(request, New(WithModel("fixture")))
 	// Assert: the wrapper preserves the ref and original missing/null/number distinctions.
 	require.NoError(t, err)
 	require.Equal(t, original, source)
@@ -49,7 +49,7 @@ func TestNullableReferenceLoweringRetainsOriginalNumericEnum(t *testing.T) {
 	// Act: use the actual SDK translation/serialization, not a handwritten wire map.
 	exec := prompty.SimplePrompt("fixture")
 	exec.ResponseFormat = &prompty.SchemaDefinition{Schema: compiled.Translated()}
-	sdkRequest, err := New().Translate(exec)
+	sdkRequest, err := New(WithModel("fixture")).Translate(exec)
 	require.NoError(t, err)
 	encoded, err := json.Marshal(sdkRequest)
 	// Assert: serialization retains the definition/reference and exact enum number.

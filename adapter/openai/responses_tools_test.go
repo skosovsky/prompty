@@ -47,7 +47,7 @@ func TestResponsesNativeFunctionsSDKAndOriginalSchemaRebinding(t *testing.T) {
 	t.Parallel()
 	// Arrange: named selection plus hosted search, and exact original arguments.
 	requests := make(chan []byte, 3)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		body, _ := io.ReadAll(request.Body)
 		requests <- body
 		toolResponseFixture(w, responsesFunctionFixture)
@@ -129,7 +129,7 @@ func TestResponsesFunctionsMalformedAndSelectionFailuresRetainKnownOutput(t *tes
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			// Arrange.
-			server := httptest.NewServer(
+			server := httptest.NewTLSServer(
 				http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { toolResponseFixture(w, test.items) }),
 			)
 			defer server.Close()
@@ -142,6 +142,10 @@ func TestResponsesFunctionsMalformedAndSelectionFailuresRetainKnownOutput(t *tes
 			// Assert.
 			require.Error(t, err)
 			require.Equal(t, "resp_fixture", known.Handle.ProviderID)
+			if strings.Contains(test.items, wireFunctionCall) {
+				require.Equal(t, prompty.RemoteResponseUnknown, known.Handle.Status)
+				require.Empty(t, known.Handle.ToolCalls)
+			}
 			require.NotEmpty(t, known.Response.Content)
 			if test.incomplete {
 				require.Equal(t, prompty.OutcomeIncomplete, known.Response.Outcome)
@@ -154,7 +158,7 @@ func TestResponsesFunctionPreflightAndRebindingZeroIO(t *testing.T) {
 	t.Parallel()
 	// Arrange.
 	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		calls.Add(1)
 		toolResponseFixture(w, responsesFunctionFixture)
 	}))
@@ -199,7 +203,7 @@ func TestResponsesFunctionOptionalItemIDDoesNotReplaceCallID(t *testing.T) {
 	t.Parallel()
 	// Arrange: the native item ID is optional, while call_id remains required.
 	item := strings.Replace(responsesFunctionFixture, `"id":"fc_fixture",`, "", 1)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		toolResponseFixture(w, item)
 	}))
 	defer server.Close()
@@ -214,4 +218,46 @@ func TestResponsesFunctionOptionalItemIDDoesNotReplaceCallID(t *testing.T) {
 	require.Equal(t, prompty.OutcomeToolCalls, result.Response.Outcome)
 	require.Equal(t, "call_fixture", result.Response.Content[0].(prompty.ToolCallPart).ID)
 	require.NotContains(t, string(result.Response.ProviderState[0].Envelope.Payload), "fc_fixture")
+}
+
+func TestCompletedHandleRejectsChangedCallID(t *testing.T) {
+	t.Parallel()
+	// Arrange
+	var hits atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		item := responsesFunctionFixture
+		if hits.Add(1) > 1 {
+			item = strings.Replace(item, "call_fixture", "call_other", 1)
+		}
+		toolResponseFixture(w, item)
+	}))
+	defer server.Close()
+	manager := localToolsFixtureAdapter(server)
+	exec := prompty.SimplePrompt("lookup")
+	exec.Tools = responseToolDefinitions()
+	first, err := manager.Create(t.Context(), prompty.RemoteResponseRequest{Execution: exec, Store: new(true)})
+	require.NoError(t, err)
+	// Act
+	second, err := manager.Get(t.Context(), *first.Handle, prompty.RemoteResponseOperationOptions{Tools: exec.Tools})
+	// Assert
+	require.ErrorIs(t, err, prompty.ErrRemoteResponse)
+	require.Equal(t, "lookup", first.Handle.ToolCalls["call_fixture"])
+	require.Empty(t, second.Handle.ToolCalls)
+	require.Equal(t, prompty.RemoteResponseUnknown, second.Handle.Status)
+	require.True(t, second.Response.ContinuationUnavailable)
+	require.EqualValues(t, 2, hits.Load())
+}
+
+func TestExactHistorySourceFields(t *testing.T) {
+	t.Parallel()
+	// Arrange
+	item := strings.Replace(streamReasoningItem, `"text":"plan"`, `"text":"plan","Text":"other"`, 1)
+	source := prompty.JSONDocument(`{"id":"original","ID":"other"}`)
+	// Act
+	id := responseHistoryItemID(source)
+	_, summary, err := decodeResponseReasoning([]byte(item))
+	// Assert
+	require.Empty(t, id)
+	require.NoError(t, err)
+	require.Equal(t, "plan", summary)
 }

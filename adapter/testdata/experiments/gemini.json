@@ -1,0 +1,7 @@
+{
+  "answers":{
+    "severity":{"type":"score","score":0.75,"confidence":0.75,"legend":{"0":"low","1":"high"},"probabilities":{"0":0.25,"1":0.75}},
+    "review":{"type":"noul","noul":0,"confidence":1},
+    "kind":{"type":"choice","choice":"invoice","confidence":0.9,"probabilities":{"invoice":0.9,"other":0.1}}
+  }
+}

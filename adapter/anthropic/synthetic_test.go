@@ -10,8 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/anthropics/anthropic-sdk-go"
-	"github.com/anthropics/anthropic-sdk-go/option"
+	"github.com/anthropics/anthropic-sdk-go/v2"
+	"github.com/anthropics/anthropic-sdk-go/v2/option"
 	"github.com/stretchr/testify/require"
 
 	"github.com/skosovsky/prompty"
@@ -73,6 +73,7 @@ func TestSyntheticSDKCheckedResults(t *testing.T) {
 			var calls atomic.Int32
 			requests := make(chan []byte, 1)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				checkMessagesVersion(t, r)
 				calls.Add(1)
 				body, err := io.ReadAll(r.Body)
 				if err != nil {
@@ -211,7 +212,7 @@ func TestSyntheticUnknownAcceptanceNoRetry(t *testing.T) {
 func TestSyntheticRequestBoundName(t *testing.T) {
 	t.Parallel()
 	// Arrange: one adapter can translate requests with independent output names.
-	adp := NewSyntheticOutput()
+	adp := NewSyntheticOutput(WithModel("fixture"))
 	exec := syntheticExecution()
 	first, err := adp.Translate(exec)
 	require.NoError(t, err)
@@ -222,7 +223,7 @@ func TestSyntheticRequestBoundName(t *testing.T) {
 	for _, request := range []*SyntheticRequest{first, second} {
 		var message anthropic.Message
 		body := fmt.Sprintf(
-			`{"content":[{"type":"tool_use","id":"call","name":%q,"input":{}}],"stop_reason":"tool_use"}`,
+			`{"id":"fixture","role":"assistant","type":"message","content":[{"type":"tool_use","id":"call","name":%q,"input":{}}],"stop_reason":"tool_use"}`,
 			request.outputName,
 		)
 		require.NoError(t, message.UnmarshalJSON([]byte(body)))
@@ -233,4 +234,46 @@ func TestSyntheticRequestBoundName(t *testing.T) {
 	}
 	require.Equal(t, "extract_record", first.outputName)
 	require.Equal(t, "second_name", second.outputName)
+}
+
+func TestSyntheticObservedModel(t *testing.T) {
+	t.Parallel()
+	for _, wire := range []string{`"observed"`, `42`} {
+		var calls atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			calls.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(
+				w,
+				`{"id":"fixture","type":"message","role":"assistant","model":%s,"content":[%s],"stop_reason":"tool_use","usage":{"input_tokens":3,"output_tokens":2}}`,
+				wire,
+				syntheticTool(`{"kind":"ok","n":9007199254740993}`),
+			)
+		}))
+		t.Cleanup(server.Close)
+		sdk := anthropic.NewClient(option.WithBaseURL(server.URL), option.WithAPIKey("fixture"))
+		client := adapter.NewClient(
+			NewSyntheticOutput(
+				WithModel("other"),
+				WithClient(&sdk),
+				WithProfiles(server.URL, syntheticProfile(server.URL)),
+			),
+		)
+		exec := syntheticExecution()
+		exec.ModelOptions = &prompty.ModelOptions{Model: "fixture"}
+
+		response, err := client.Execute(t.Context(), exec)
+
+		require.Equal(t, int32(1), calls.Load())
+		require.NotNil(t, response)
+		require.Equal(t, "fixture", response.Diagnostics.Profile.Model)
+		if wire == "42" {
+			require.ErrorIs(t, err, adapter.ErrInvalidResponse)
+			require.True(t, response.ContinuationUnavailable)
+			require.Empty(t, response.Model)
+		} else {
+			require.NoError(t, err)
+			require.Equal(t, "observed", response.Model)
+		}
+	}
 }

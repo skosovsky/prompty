@@ -28,6 +28,7 @@ data: {"candidates":[{"finishReason":"STOP"}]}
 `
 	sdk, err := genai.NewClient(t.Context(), &genai.ClientConfig{
 		APIKey: "fixture", Backend: genai.BackendGeminiAPI,
+		HTTPOptions: genai.HTTPOptions{BaseURL: "https://fixture.invalid"},
 		HTTPClient: &http.Client{Transport: sourceFixtureTransport(func(*http.Request) (*http.Response, error) {
 			return &http.Response{
 				StatusCode: http.StatusOK,
@@ -37,7 +38,7 @@ data: {"candidates":[{"finishReason":"STOP"}]}
 		})},
 	})
 	require.NoError(t, err)
-	provider := New(WithClient(sdk), WithProfiles("https://fixture.invalid"))
+	provider := New(WithModel("fixture"), WithClient(sdk), WithProfiles("https://fixture.invalid"))
 
 	// Act.
 	stream := prompty.NewStream(

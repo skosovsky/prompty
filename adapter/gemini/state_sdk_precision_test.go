@@ -69,6 +69,7 @@ func checkSignedSDKNumber(t *testing.T, args, wireArgs string, supported bool, m
 		Identity:   identity,
 		Provenance: "local SDK transport fixture, not live evidence",
 		Capabilities: map[string]prompty.CapabilitySupport{
+			prompty.CapabilityTools:               prompty.CapabilitySupported,
 			prompty.CapabilityProviderState:       prompty.CapabilitySupported,
 			prompty.CapabilityToolNameCorrelation: prompty.CapabilitySupported,
 		},

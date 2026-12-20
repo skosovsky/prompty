@@ -1,7 +1,7 @@
 package openai
 
 import (
-	"github.com/openai/openai-go/v3"
+	"github.com/openai/openai-go/v4"
 
 	"github.com/skosovsky/prompty"
 	"github.com/skosovsky/prompty/adapter"
@@ -42,7 +42,7 @@ func (*Adapter) PrepareNativeRequest(req *openai.ChatCompletionNewParams) (*open
 // this does not promise HTTP/SSE byte capture or physical attempt observability.
 func (*Adapter) CaptureCoverage(mode prompty.StreamMode) prompty.CaptureCoverage {
 	var coverage prompty.CaptureCoverage
-	coverage.SDKBuild = adapter.DependencyBuildIdentity("github.com/openai/openai-go/v3")
+	coverage.SDKBuild = adapter.DependencyBuildIdentity("github.com/openai/openai-go/v4")
 	if mode == prompty.StreamNative {
 		coverage.Stages = make(map[prompty.CaptureStage]prompty.CaptureAccuracy)
 		coverage.Stages[prompty.CaptureProviderChunk] = prompty.CaptureSemantic

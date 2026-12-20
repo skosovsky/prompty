@@ -1,6 +1,6 @@
 // Funcmap and tool-calling example: template with render_tools_as_json and OpenAI tool calling.
 // Run from this directory: go run .
-// Requires OPENAI_API_KEY.
+// Set OPENAI_API_KEY and OPENAI_TOOLS_MODEL to a model verified for function calling.
 package main
 
 import (
@@ -9,8 +9,8 @@ import (
 	"log"
 	"os"
 
-	openaisdk "github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
+	openaisdk "github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
 
 	"github.com/skosovsky/prompty"
 	"github.com/skosovsky/prompty/adapter"
@@ -19,42 +19,59 @@ import (
 	"github.com/skosovsky/prompty/parser/yaml"
 )
 
-func main() {
+func run(ctx context.Context, client prompty.SyncInvoker) (string, error) {
 	reg, err := fileregistry.New(".", fileregistry.WithParser(yaml.New()))
 	if err != nil {
-		log.Fatalf("fileregistry.New: %v", err)
+		return "", fmt.Errorf("fileregistry.New: %w", err)
 	}
-	ctx := context.Background()
 	planInput, err := prompty.PlanInputFrom(struct {
 		Query string `prompt:"query"`
 	}{Query: "What is the weather in Paris? (hint: use a tool)"})
 	if err != nil {
-		log.Fatalf("PlanInputFrom: %v", err)
+		return "", fmt.Errorf("input: %w", err)
 	}
-	plan, err := reg.Plan(ctx, "tools_demo", planInput)
+	plan, err := reg.Plan(ctx, "tools_prompt", planInput)
 	if err != nil {
-		log.Fatalf("Plan: %v", err)
+		return "", fmt.Errorf("plan: %w", err)
 	}
 	exec, err := plan.Execute(ctx)
 	if err != nil {
-		log.Fatalf("Execute: %v", err)
+		return "", fmt.Errorf("execute: %w", err)
 	}
 
-	apiKey := os.Getenv("OPENAI_API_KEY")
-	if apiKey == "" {
-		log.Fatal("OPENAI_API_KEY is not set")
+	response, err := client.Execute(ctx, exec)
+	if err != nil {
+		return "", err
+	}
+	// Tool requests are separate outcomes. Never deliver their partial text.
+	return response.CompletedText()
+}
+
+func toolClient(sdk *openaisdk.Client, endpoint, model string) prompty.SyncInvoker {
+	profile := prompty.CapabilityProfile{
+		Identity:     prompty.ProfileIdentity{Provider: "openai", Endpoint: endpoint, Model: model},
+		Provenance:   "host-selected function calling model",
+		Capabilities: map[string]prompty.CapabilitySupport{prompty.CapabilityTools: prompty.CapabilitySupported},
+	}
+	return adapter.NewClient(
+		openaiadapter.New(
+			openaiadapter.WithClient(sdk),
+			openaiadapter.WithModel(model),
+			openaiadapter.WithProfiles(endpoint, profile),
+		),
+	)
+}
+
+func main() {
+	key, model := os.Getenv("OPENAI_API_KEY"), os.Getenv("OPENAI_TOOLS_MODEL")
+	if key == "" || model == "" {
+		log.Fatal("set OPENAI_API_KEY and OPENAI_TOOLS_MODEL for a verified function calling model")
 	}
 	const endpoint = "https://api.openai.com/v1"
-	openaiClient := openaisdk.NewClient(option.WithAPIKey(apiKey), option.WithBaseURL(endpoint))
-	adp := openaiadapter.New(openaiadapter.WithClient(&openaiClient), openaiadapter.WithProfiles(endpoint))
-	client := adapter.NewClient(adp)
-	resp, err := client.Execute(ctx, exec)
+	sdk := openaisdk.NewClient(option.WithAPIKey(key), option.WithBaseURL(endpoint))
+	text, err := run(context.Background(), toolClient(&sdk, endpoint, model))
 	if err != nil {
-		log.Fatalf("Execute: %v", err)
-	}
-	text, err := resp.StrictText()
-	if err != nil {
-		log.Fatalf("StrictText: %v", err)
+		log.Fatal(err)
 	}
 	fmt.Println(text)
 }

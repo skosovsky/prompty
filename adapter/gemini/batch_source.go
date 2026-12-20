@@ -7,7 +7,6 @@ import (
 	"errors"
 	"io"
 	"regexp"
-	"strings"
 
 	"google.golang.org/genai"
 
@@ -37,13 +36,13 @@ func observeBatchOperation(
 	call func(context.Context) (*genai.BatchJob, error),
 ) (*responseSource, error) {
 	source := &responseSource{
-		limit:    limit,
-		data:     bytes.Buffer{},
-		overflow: false,
-		complete: false,
-		status:   0,
-		job:      nil,
-		cache:    nil,
+		limit:       limit,
+		data:        bytes.Buffer{},
+		overflow:    false,
+		complete:    false,
+		status:      0,
+		inlineSizes: nil, job: nil,
+		cache: nil,
 	}
 	if limit <= 0 {
 		return source, prompty.ErrBatch
@@ -53,6 +52,9 @@ func observeBatchOperation(
 	source.status = sdkOperationHTTPStatus(err)
 	if job != nil {
 		encoded, encodingErr := json.Marshal(job)
+		if encodingErr == nil && len(encoded) <= limit && source.stripBatchTokens(job) {
+			encoded, encodingErr = json.Marshal(job)
+		}
 		if encodingErr == nil && len(encoded) <= limit {
 			_, _ = source.data.Write(encoded)
 			source.complete = true
@@ -68,6 +70,41 @@ func observeBatchOperation(
 		source.complete = true
 	}
 	return source, nil
+}
+
+func (s *responseSource) stripBatchTokens(job *genai.BatchJob) bool {
+	if job.Dest == nil {
+		return false
+	}
+	changed := false
+	s.inlineSizes = make([]int, len(job.Dest.InlinedResponses))
+	for i, record := range job.Dest.InlinedResponses {
+		if record == nil || record.Response == nil {
+			continue
+		}
+		// The SDK record has already been serialized successfully as part of the job.
+		// Save its size before redaction so a token cannot bypass MaxLineBytes.
+		original, err := json.Marshal(record)
+		if err != nil {
+			s.inlineSizes[i] = s.limit + 1
+		} else {
+			s.inlineSizes[i] = len(original)
+		}
+		for _, candidate := range record.Response.Candidates {
+			if !validGenerationCandidate(candidate) {
+				// Never turn a conflicting finish into success by removing its credential.
+				record.Response.Candidates = nil
+				record.Response.PromptFeedback = nil
+				changed = true
+				break
+			}
+			if candidate.ContinuationToken != nil {
+				candidate.ContinuationToken = nil
+				changed = true
+			}
+		}
+	}
+	return changed
 }
 
 func batchSourceJSON(source *responseSource) prompty.JSONDocument {
@@ -88,7 +125,7 @@ func parseBatchSource(source *responseSource, previous prompty.BatchHandle) (pro
 	handle.ProviderID = job.Name
 	if len(handle.Items) == 0 ||
 		job.Model != "" &&
-			strings.TrimPrefix(job.Model, "models/") != strings.TrimPrefix(handle.Items[0].Identity.Model, "models/") {
+			!matchesDeveloperModel(handle.Items[0].Identity.Model, job.Model) {
 		return handle, prompty.ErrBatchResults
 	}
 	status, err := geminiBatchStatus(string(job.State))

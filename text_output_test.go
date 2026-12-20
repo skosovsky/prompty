@@ -180,3 +180,79 @@ func TestExecuteAsText_PreflightBeforeInvoke(t *testing.T) {
 	require.ErrorIs(t, err, ErrNonTextResponse)
 	assert.Zero(t, calls, "invoker must not run when text preflight fails")
 }
+
+func TestTextDeliveryPriority(t *testing.T) {
+	t.Parallel()
+	tpl, err := NewChatPromptTemplate([]MessageTemplate{{Role: RoleUser, Content: TextContent("q")}})
+	require.NoError(t, err)
+	plan := NewRenderPlan(tpl)
+	part := []ContentPart{TextPart{Text: "part"}}
+	mixed := []ContentPart{TextPart{Text: "part"}, MediaPart{}}
+	bad := &Response{Outcome: OutcomeRefusal, Usage: Usage{TotalTokens: -1}, Content: part}
+	for _, tc := range []struct {
+		name          string
+		response      *Response
+		failure, want error
+	}{
+		{"transport", bad, context.Canceled, context.Canceled},
+		{"nil", nil, nil, ErrResponseOutcome},
+		{"unknown", &Response{Content: part}, nil, ErrResponseOutcome},
+		{"metadata", bad, nil, ErrUsage},
+		{"empty", NewResponse(nil), nil, ErrEmptyTextResponse},
+		{"mixed", NewResponse(mixed), nil, ErrNonTextResponse},
+		{"typed nil", NewResponse([]ContentPart{TextPart{Text: "part"}, (*TextPart)(nil)}), nil, ErrNonTextResponse},
+		{"paused", &Response{Outcome: OutcomePaused, FinishReason: "pause", Content: part}, nil, ErrResponseOutcome},
+		{"tools", &Response{Outcome: OutcomeToolCalls, FinishReason: "calls", Content: mixed}, nil, ErrResponseOutcome},
+	} {
+		for name, run := range map[string]func(SyncInvoker) (string, error){
+			"generate": func(i SyncInvoker) (string, error) { return GenerateText(t.Context(), i, "q") },
+			"prepared": func(i SyncInvoker) (string, error) { return ExecuteAsText(t.Context(), i, SimplePrompt("q")) },
+			"plan":     func(i SyncInvoker) (string, error) { return plan.ExecuteAsText(t.Context(), i) },
+		} {
+			t.Run(tc.name+"/"+name, func(t *testing.T) {
+				t.Parallel()
+				// Arrange.
+				calls := 0
+				client := &scriptedInvoker{
+					generate: func(context.Context, *PromptExecution) (*Response, error) { calls++; return tc.response, tc.failure },
+				}
+				// Act.
+				text, callErr := run(client)
+				// Assert.
+				require.Equal(t, 1, calls)
+				require.Empty(t, text)
+				require.ErrorIs(t, callErr, tc.want)
+				if tc.response != nil && tc.response.FinishReason != "" {
+					var outcome *OutcomeError
+					require.ErrorAs(t, callErr, &outcome)
+					require.Equal(t, tc.response.Outcome, outcome.Outcome)
+					require.Equal(t, tc.response.FinishReason, outcome.FinishReason)
+				}
+			})
+		}
+	}
+}
+
+func TestCompletedTextAndDiagnosticText(t *testing.T) {
+	t.Parallel()
+	// Arrange.
+	response := &Response{
+		Outcome:      OutcomeIncomplete,
+		FinishReason: "length",
+		Content:      []ContentPart{TextPart{Text: "part"}},
+	}
+
+	// Act.
+	diagnostic, diagnosticErr := response.StrictText()
+	text, err := response.CompletedText()
+
+	// Assert.
+	require.NoError(t, diagnosticErr)
+	require.Equal(t, "part", diagnostic)
+	require.Empty(t, text)
+	require.ErrorIs(t, err, ErrResponseOutcome)
+	var outcome *OutcomeError
+	require.ErrorAs(t, err, &outcome)
+	require.Equal(t, OutcomeIncomplete, outcome.Outcome)
+	require.Equal(t, "length", outcome.FinishReason)
+}

@@ -3,8 +3,9 @@ package anthropic
 import (
 	"bytes"
 	"encoding/json"
+	"unicode/utf8"
 
-	"github.com/anthropics/anthropic-sdk-go"
+	"github.com/anthropics/anthropic-sdk-go/v2"
 
 	"github.com/skosovsky/prompty/adapter"
 )
@@ -13,6 +14,9 @@ import (
 // metadata must come from a genuine source string, not that convenience value.
 func observedMessageModel(message *anthropic.Message) (string, error) {
 	if message.RawJSON() == "" {
+		if !utf8.ValidString(message.Model) {
+			return "", adapter.ErrInvalidResponse
+		}
 		return message.Model, nil
 	}
 	raw := []byte(message.RawJSON())

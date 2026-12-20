@@ -1,7 +1,6 @@
 package prompty
 
 import (
-	"encoding/json"
 	"errors"
 	"slices"
 )
@@ -82,11 +81,18 @@ func (r *Response) AssistantMessage() (ChatMessage, error) {
 	if err := ValidatePartAssociations(r.Content, r.ProviderState, r.Annotations); err != nil {
 		return ChatMessage{}, err
 	}
+	// Outcome is lost at this boundary. A paused operation requires its
+	// scoped continuation record even if all message annotations were stripped.
+	missingPause := r.Outcome == OutcomePaused &&
+		!slices.ContainsFunc(
+			r.MessageAnnotations,
+			func(a MessageAnnotation) bool { return a.Required && a.Scope != nil },
+		)
 	return ChatMessage{CachePolicy: nil, Provenance: nil, Metadata: nil, LayerKind: "",
 		Role: RoleAssistant, Content: cloneContentParts(r.Content),
 		ProviderState: clonePartStates(r.ProviderState), Annotations: clonePartAnnotations(r.Annotations),
 		MessageAnnotations:      cloneMessageAnnotations(r.MessageAnnotations),
-		ContinuationUnavailable: r.ContinuationUnavailable,
+		ContinuationUnavailable: r.ContinuationUnavailable || missingPause,
 	}, nil
 }
 
@@ -112,13 +118,17 @@ func MarshalResponse(response *Response, policy WirePolicy) (ResponseWire, error
 	}
 	usage := response.Usage
 	usage.Known = slices.Clone(usage.Known)
-	return ResponseWire{
+	wire := ResponseWire{
 		Format: ResponseWireFormat, Model: response.Model, Content: content, ProviderState: messages[0].ProviderState,
 		Annotations: messages[0].Annotations, ContinuationUnavailable: messages[0].ContinuationUnavailable,
 		MessageAnnotations: messages[0].MessageAnnotations,
 		Usage:              usage, Outcome: response.Outcome, FinishReason: response.FinishReason,
 		Diagnostics: CloneExecutionDiagnostics(response.Diagnostics),
-	}, nil
+	}
+	if _, err := encodeWireDTO(wire); err != nil {
+		return ResponseWire{}, err
+	}
+	return wire, nil
 }
 
 // LoggingResponse excludes opaque state and marks unavailable continuation.
@@ -137,7 +147,7 @@ func UnmarshalResponse(wire ResponseWire) (*Response, error) {
 	if wire.Format != ResponseWireFormat {
 		return nil, ErrWireFormat
 	}
-	if err := validateDiagnosticsEndpointIdentities(wire.Diagnostics); err != nil {
+	if err := validateDiagnosticsIdentities(wire.Model, wire.Diagnostics); err != nil {
 		return nil, err
 	}
 	if err := wire.Usage.Validate(); err != nil {
@@ -148,7 +158,7 @@ func UnmarshalResponse(wire ResponseWire) (*Response, error) {
 			return nil, err
 		}
 	}
-	serialized, encodeErr := json.Marshal(wire)
+	serialized, encodeErr := encodeWireDTO(wire)
 	if encodeErr != nil {
 		return nil, encodeErr
 	}

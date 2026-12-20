@@ -47,9 +47,13 @@ func checkModelOptions(
 		appendOptionsCheck(report, prompty.CapabilityUnsupported, "model options schema cannot be compiled")
 		return reasoning
 	}
-	options := exec.ModelOptions
-	if options == nil {
-		options = new(prompty.ModelOptions)
+	var options prompty.ModelOptions
+	if exec.ModelOptions != nil {
+		options = *exec.ModelOptions
+	}
+	options.Model = report.Profile.Model
+	if options.MaxTokens == nil && desc.DefaultMaxTokens > 0 {
+		options.MaxTokens = &desc.DefaultMaxTokens
 	}
 	document, err := json.Marshal(options)
 	if err != nil || compiled.ValidateJSON(document) != nil {
@@ -67,6 +71,11 @@ func checkModelOptions(
 func appendOptionsCheck(report *prompty.ExecutionDiagnostics, status prompty.CapabilitySupport, reason string) {
 	report.Checks = append(
 		report.Checks,
-		prompty.RequirementCheck{Requirement: "model_options", Status: status, Reason: reason},
+		prompty.RequirementCheck{
+			Kind:        prompty.CheckModelOptions,
+			Requirement: "model_options",
+			Status:      status,
+			Reason:      reason,
+		},
 	)
 }

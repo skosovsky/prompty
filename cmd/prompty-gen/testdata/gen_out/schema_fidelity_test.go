@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/skosovsky/prompty"
+	"github.com/skosovsky/prompty/localtools"
 )
 
 func TestGeneratedSchemaValidationPresenceAndFractionalBounds(t *testing.T) {
@@ -47,4 +48,26 @@ func TestGeneratedSchemaValidationPresenceAndFractionalBounds(t *testing.T) {
 	var late SchemaFidelityLateInput
 	require.ErrorIs(t, json.Unmarshal([]byte(`{"late_amount":3.6}`), &late), prompty.ErrSchemaMismatch)
 	require.ErrorIs(t, json.Unmarshal([]byte(`{}`), &late), prompty.ErrSchemaMismatch)
+}
+
+func TestGeneratedToolRejectsFoldedName(t *testing.T) {
+	t.Parallel()
+	// Arrange
+	calls := 0
+	tool, err := localtools.NewTypedTool(
+		"read",
+		func(_ context.Context, input SchemaFidelityInput) (json.Number, error) {
+			calls++
+			return input.Amount, nil
+		},
+	)
+	require.NoError(t, err)
+	// Act
+	_, invalid := tool.Invoke(t.Context(), `{"amount":2,"count":1,"enabled":true,"text":"fixture","AMOUNT":21}`)
+	amount, valid := tool.Invoke(t.Context(), `{"amount":2,"count":1,"enabled":true,"text":"fixture"}`)
+	// Assert
+	require.Error(t, invalid)
+	require.NoError(t, valid)
+	require.Equal(t, json.Number("2"), amount)
+	require.Equal(t, 1, calls)
 }

@@ -1,5 +1,5 @@
 // Basic chat example: load a prompt from a local YAML file (fileregistry) and call OpenAI.
-// Run from this directory: go run .  (requires OPENAI_API_KEY in the environment).
+// Run from this directory: go run .  (requires OPENAI_MODEL and OPENAI_API_KEY in the environment).
 package main
 
 import (
@@ -8,8 +8,8 @@ import (
 	"log"
 	"os"
 
-	openaisdk "github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
+	openaisdk "github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
 
 	"github.com/skosovsky/prompty"
 	"github.com/skosovsky/prompty/adapter"
@@ -51,18 +51,15 @@ func main() {
 	}
 	const endpoint = "https://api.openai.com/v1"
 	openaiClient := openaisdk.NewClient(option.WithAPIKey(apiKey), option.WithBaseURL(endpoint))
-	adp := openaiadapter.New(openaiadapter.WithClient(&openaiClient), openaiadapter.WithProfiles(endpoint))
+	adp := openaiadapter.New(
+		openaiadapter.WithModel(os.Getenv("OPENAI_MODEL")),
+		openaiadapter.WithClient(&openaiClient),
+		openaiadapter.WithProfiles(endpoint),
+	)
 	client := adapter.NewClient(adp)
-	resp, err := client.Execute(ctx, exec)
+	text, err := prompty.ExecuteAsText(ctx, client, exec)
 	if err != nil {
-		log.Fatalf("Execute: %v", err)
-	}
-	if resp.Outcome != prompty.OutcomeCompleted {
-		log.Fatal("provider did not complete a plain-text response")
-	}
-	text, err := resp.StrictText()
-	if err != nil {
-		log.Fatalf("StrictText: %v", err)
+		log.Fatalf("ExecuteAsText: %v", err)
 	}
 	fmt.Println(text)
 }

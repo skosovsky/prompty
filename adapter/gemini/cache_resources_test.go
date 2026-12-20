@@ -30,6 +30,7 @@ func cacheResourceFixtureManager(t *testing.T, server *httptest.Server) *CacheRe
 		Identity:   prompty.ProfileIdentity{Provider: "gemini", Endpoint: server.URL, Model: "fixture"},
 		Provenance: "local cache SDK fixture, not live conformance",
 		Capabilities: map[string]prompty.CapabilitySupport{
+			prompty.CapabilityTools:        prompty.CapabilitySupported,
 			prompty.CapabilityCacheCreate:  prompty.CapabilitySupported,
 			prompty.CapabilityCacheInspect: prompty.CapabilitySupported,
 			prompty.CapabilityCacheUpdate:  prompty.CapabilitySupported,
@@ -70,6 +71,14 @@ func TestActualSDKCacheResourceLifecycle(t *testing.T) {
 	exec := prompty.SimplePrompt("immutable document")
 	original := exec.Clone()
 	// Act.
+	manager.base.defaultModel = ""
+	_, missingErr := manager.Create(
+		t.Context(),
+		prompty.CacheResourceCreateRequest{Execution: exec, Expiry: prompty.CacheResourceExpiry{TTL: time.Hour}},
+	)
+	require.ErrorIs(t, missingErr, adapter.ErrInvalidModel)
+	require.Empty(t, requests)
+	manager.base.defaultModel = "fixture"
 	created, err := manager.Create(
 		context.Background(),
 		prompty.CacheResourceCreateRequest{Execution: exec, Expiry: prompty.CacheResourceExpiry{TTL: time.Hour}},
@@ -79,6 +88,7 @@ func TestActualSDKCacheResourceLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	restored, err := prompty.DecodeCacheResourceHandle(wire)
 	require.NoError(t, err)
+	manager.base.defaultModel = "changed-after-create"
 	inspected, err := manager.Get(context.Background(), restored)
 	require.NoError(t, err)
 	updated, err := manager.UpdateExpiry(
@@ -436,4 +446,80 @@ func TestSDKCacheContentNumericSerializationCharacterization(t *testing.T) {
 	call := contents[1].(map[string]any)["parts"].([]any)[0].(map[string]any)["functionCall"].(map[string]any)
 	require.Equal(t, "call", call["id"])
 	require.Equal(t, geminiJSONValue([]byte(`{"nested":[{"integer":9007199254740992,"fraction":0.1}]}`)), call["args"])
+}
+
+func TestStoredResourceModelDoesNotEnterGenerationPath(t *testing.T) {
+	t.Parallel()
+	for _, model := range []string{"fixture", "demo-{api_version}", ".;x", "models/.;y", "models/group/fixture", "tunedModels/group/fixture"} {
+		t.Run(model, func(t *testing.T) {
+			t.Parallel()
+			// Arrange
+			paths := make(chan string, 8)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				paths <- r.Method + " " + r.URL.Path
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/v1beta/cachedContents/fixture":
+					if r.Method == http.MethodGet {
+						_, _ = fmt.Fprintf(
+							w,
+							`{"name":"cachedContents/fixture","model":%q,"expireTime":%q}`,
+							model,
+							time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano),
+						)
+						return
+					}
+				case "/v1beta/batches/fixture":
+					_, _ = fmt.Fprintf(
+						w,
+						`{"name":"batches/fixture","metadata":{"state":"JOB_STATE_RUNNING","model":%q}}`,
+						model,
+					)
+					return
+				}
+				_, _ = io.WriteString(w, "{}")
+			}))
+			defer server.Close()
+			manager := cacheResourceFixtureManager(t, server)
+			manager.base.profiles[0].Identity.Model = model
+			manager.base.defaultModel = "changed"
+			stored := cacheResourceTestHandle(server.URL)
+			stored.Identity.Model = model
+			encoded, err := prompty.EncodeCacheResourceHandle(stored)
+			require.NoError(t, err)
+			cache, err := prompty.DecodeCacheResourceHandle(encoded)
+			require.NoError(t, err)
+			base, batch := batchOperationFixture(t, server)
+			base.defaultModel = "changed"
+			base.profiles[0].Identity.Model = model
+			batch.Items[0].Identity.Model = model
+			// Act
+			_, getErr := manager.Get(t.Context(), cache)
+			_, deleteErr := manager.Delete(t.Context(), cache)
+			_, inspectErr := base.batchOperation(
+				t.Context(),
+				"account-fixture",
+				batch,
+				prompty.BatchOperationOptions{},
+				false,
+			)
+			_, cancelErr := base.batchOperation(
+				t.Context(),
+				"account-fixture",
+				batch,
+				prompty.BatchOperationOptions{},
+				true,
+			)
+			// Assert
+			require.NoError(t, getErr)
+			require.NoError(t, deleteErr)
+			require.NoError(t, inspectErr)
+			require.NoError(t, cancelErr)
+			require.Len(t, paths, 4)
+			require.Equal(t, "GET /v1beta/cachedContents/fixture", <-paths)
+			require.Equal(t, "DELETE /v1beta/cachedContents/fixture", <-paths)
+			require.Equal(t, "GET /v1beta/batches/fixture", <-paths)
+			require.Equal(t, "POST /v1beta/batches/fixture:cancel", <-paths)
+		})
+	}
 }

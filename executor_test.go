@@ -69,8 +69,8 @@ func TestNewStructuredExecutor_ToolCallErrorAppendsAssistantAndTool(t *testing.T
 				return nil, &ToolCallError{
 					RawAssistantMessage: &msg,
 					ToolResults: []ContentPart{
-						newToolResultPart("tool-1", "lookup", "lookup invalid", true),
-						newToolResultPart("tool-2", "weather", "weather invalid", true),
+						newToolErrorPart("tool-1", "lookup", "lookup invalid"),
+						newToolErrorPart("tool-2", "weather", "weather invalid"),
 					},
 					Err: errors.New("invalid tool batch"),
 				}
@@ -97,8 +97,16 @@ func TestNewStructuredExecutor_ToolCallErrorAppendsAssistantAndTool(t *testing.T
 	assert.Equal(t, RoleAssistant, seen[1].Messages[1].Role)
 	assert.Equal(t, RoleTool, seen[1].Messages[2].Role)
 	require.Len(t, seen[1].Messages[2].Content, 2)
-	assert.Equal(t, "lookup invalid", seen[1].Messages[2].Content[0].(ToolResultPart).Content[0].(TextPart).Text)
-	assert.Equal(t, "weather invalid", seen[1].Messages[2].Content[1].(ToolResultPart).Content[0].(TextPart).Text)
+	assert.Equal(
+		t,
+		"Tool arguments failed validation.",
+		seen[1].Messages[2].Content[0].(ToolResultPart).Content[0].(TextPart).Text,
+	)
+	assert.Equal(
+		t,
+		"Tool arguments failed validation.",
+		seen[1].Messages[2].Content[1].(ToolResultPart).Content[0].(TextPart).Text,
+	)
 }
 
 func TestNewStructuredExecutor_ContextCanceledBeforeCall(t *testing.T) {
@@ -146,4 +154,60 @@ func TestNewStructuredExecutor_NilInvoker(t *testing.T) {
 	_, err := step(context.Background())
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "invoker is nil")
+}
+
+type cancelOnInspectionError struct {
+	cancel func()
+	fail   bool
+}
+
+func (*cancelOnInspectionError) Error() string { return "invalid output" }
+
+func (e *cancelOnInspectionError) Is(target error) bool {
+	if target == context.Canceled {
+		e.cancel()
+		if e.fail {
+			panic("inspection")
+		}
+	}
+	return false
+}
+
+func TestStepCancellationWhilePreparingCorrection(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		fail bool
+	}{{"return", false}, {"panic", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			// Arrange
+			ctx, cancel := context.WithCancelCause(t.Context())
+			defer cancel(nil)
+			cause := errors.New("host stopped")
+			original := &cancelOnInspectionError{cancel: func() { cancel(cause) }, fail: tc.fail}
+			calls := 0
+			invoker := &scriptedInvoker{
+				generate: func(context.Context, *PromptExecution) (*Response, error) {
+					calls++
+					msg := newAssistantMessageWithContent([]ContentPart{TextPart{Text: "{}"}})
+					return nil, &ValidationError{RawAssistantMessage: &msg, Err: original}
+				},
+			}
+			steps := NewStructuredSteps[semanticFeedbackResult](invoker, SimplePrompt("fixture"))
+
+			// Act
+			out, _, err := steps.Step(ctx)
+			_, _, again := steps.Step(t.Context())
+
+			// Assert
+			require.Nil(t, out)
+			require.ErrorIs(t, err, context.Canceled)
+			require.ErrorIs(t, err, cause)
+			require.ErrorIs(t, err, original)
+			require.False(t, steps.Ready())
+			require.ErrorIs(t, again, ErrStructuredStep)
+			require.Equal(t, 1, calls)
+		})
+	}
 }

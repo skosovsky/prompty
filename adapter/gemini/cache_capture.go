@@ -104,12 +104,12 @@ func (c *cacheOperationCapture) before(ctx context.Context, canonical, translate
 }
 
 func (c *cacheOperationCapture) parsed(
-	ctx context.Context,
+	ctx context.Context, m *CacheResources,
 	source *responseSource,
 	handle prompty.CacheResourceHandle,
 	result *prompty.CacheResourceResult,
 ) (*prompty.CacheResourceResult, error) {
-	parsed, err := cacheResourceResult(source, handle, result)
+	parsed, err := m.cacheResourceResult(source, handle, result)
 	return c.finish(ctx, parsed, err)
 }
 

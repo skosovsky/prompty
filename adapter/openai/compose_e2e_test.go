@@ -41,7 +41,7 @@ func TestE2EComposeCachePolicy_OpenAI(t *testing.T) {
 	t.Parallel()
 	exec := composedCachePolicyExecution(t)
 	want := exec.Messages[0].CachePolicy
-	_, err := provider.New().Translate(exec)
+	_, err := provider.New(provider.WithModel("fixture")).Translate(exec)
 	require.NoError(t, err)
 	assert.Equal(t, want, exec.Messages[0].CachePolicy)
 }

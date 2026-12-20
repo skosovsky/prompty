@@ -20,7 +20,7 @@ func TestResponsesCreateStreamRejectsBeforeIO(t *testing.T) {
 			t.Parallel()
 			// Arrange.
 			var calls atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				calls.Add(1)
 				writeResponseSSEFixture(w, mixedResponseSSEFixture(true))
 			}))
@@ -99,7 +99,7 @@ func TestResponsesCreateStreamRejectsContradictorySSE(t *testing.T) {
 					}
 				}
 			}
-			server := httptest.NewServer(
+			server := httptest.NewTLSServer(
 				http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { writeResponseSSEFixture(w, events) }),
 			)
 			defer server.Close()

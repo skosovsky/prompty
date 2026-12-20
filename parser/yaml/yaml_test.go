@@ -13,7 +13,7 @@ import (
 
 // TestUnmarshal_NormalizedMapTypes verifies that YAML parsing normalizes map[any]any to map[string]any
 // for inputs/properties, tools[].Parameters, response_format.Schema, and message metadata.
-// This regression test ensures gopkg.in/yaml.v3 nested maps work with prompty-gen and manifest BuildFromRaw.
+// This regression test ensures go.yaml.in/yaml/v4 nested maps work with prompty-gen and manifest BuildFromRaw.
 func TestUnmarshal_NormalizedMapTypes(t *testing.T) {
 	t.Parallel()
 	yamlData := []byte(`

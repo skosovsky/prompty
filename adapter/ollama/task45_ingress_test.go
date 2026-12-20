@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/skosovsky/prompty/localtools"
+
 	"github.com/skosovsky/prompty"
 
 	"github.com/ollama/ollama/api"
@@ -119,20 +121,20 @@ func TestForeignRoleToolNeverCallsHandler(t *testing.T) {
 			)
 			client, calls := nativeFixture(t, []string{body}, prompty.CapabilityTools)
 			handlers := 0
-			tool, err := prompty.NewTypedTool(
+			tool, err := localtools.NewTypedTool(
 				"lookup",
 				func(context.Context, struct{}) (string, error) { handlers++; return "ok", nil },
 			)
 			require.NoError(t, err)
-			registry := prompty.NewTypedToolRegistry()
-			require.NoError(t, prompty.RegisterTool(registry, tool))
+			registry := localtools.NewTypedToolRegistry()
+			require.NoError(t, localtools.RegisterTool(registry, tool))
 			execution := prompty.SimplePrompt("fixture")
 			execution.Tools = []prompty.ToolDefinition{{
 				Name:       "lookup",
 				Parameters: prompty.JSONDocument(`{"type":"object","properties":{}}`),
 			}}
 			// Act.
-			_, err = prompty.ExecuteWithTypedTools(t.Context(), client, execution, registry)
+			_, err = localtools.ExecuteWithTypedTools(t.Context(), client, execution, registry)
 			// Assert: a foreign role never calls a handler, while the admitted control does.
 			if role == "user" {
 				require.ErrorIs(t, err, adapter.ErrInvalidResponse)

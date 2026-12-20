@@ -22,7 +22,7 @@ func TestResponsesCapturePreservesOriginalAdvisoryCacheIntent(t *testing.T) {
 			// Arrange: original intent belongs to canonical capture, not the SDK request.
 			var calls atomic.Int32
 			requests := make(chan []byte, 1)
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 				calls.Add(1)
 				data, _ := io.ReadAll(request.Body)
 				requests <- data
@@ -112,7 +112,7 @@ func TestResponsesToolResultAdvisoryCacheOmission(t *testing.T) {
 			// Arrange: host-owned result of a known call, not signed history.
 			var calls atomic.Int32
 			requests := make(chan []byte, 1)
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 				calls.Add(1)
 				data, _ := io.ReadAll(request.Body)
 				requests <- data

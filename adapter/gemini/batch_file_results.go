@@ -5,9 +5,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"io"
 	"math"
+	"strings"
 
 	"github.com/skosovsky/prompty"
 	"github.com/skosovsky/prompty/adapter"
@@ -139,8 +141,14 @@ func (b *Batches) parseFileItem(payload []byte, bindings map[string]prompty.Batc
 		Response json.RawMessage `json:"response"`
 		Error    json.RawMessage `json:"error"`
 	}
-	if json.Unmarshal(payload, &record) != nil || record.Key == "" {
+	if jsonv2.Unmarshal(payload, &record) != nil || record.Key == "" {
 		return prompty.BatchItemResult{}, prompty.ErrBatchResults
+	}
+	// File records are preserved byte for byte unless they carry a credential.
+	// Remove only candidate checkpoint fields, preserving exact JSON numbers.
+	clean, checkpoint, err := redactFileTokens(payload)
+	if err != nil {
+		return prompty.BatchItemResult{}, err
 	}
 	wrapped, err := json.Marshal(struct {
 		Metadata map[string]string `json:"metadata"`
@@ -150,9 +158,71 @@ func (b *Batches) parseFileItem(payload []byte, bindings map[string]prompty.Batc
 	if err != nil {
 		return prompty.BatchItemResult{}, prompty.ErrBatchResults
 	}
-	item, parseErr := b.parseInlineItem(wrapped, bindings, prepared)
-	item.SourceJSON = prompty.CloneJSONDocument(payload)
+	item, parseErr := b.parseInlineItem(wrapped, bindings, prepared, checkpoint)
+	item.SourceJSON = prompty.CloneJSONDocument(clean)
 	return item, parseErr
+}
+
+func redactFileTokens(payload []byte) ([]byte, bool, error) {
+	var root map[string]json.RawMessage
+	if json.Unmarshal(payload, &root) != nil {
+		return nil, false, prompty.ErrBatchResults
+	}
+	changed := false
+	for k, raw := range root {
+		if !strings.EqualFold(k, "response") || string(raw) == wireNull {
+			continue
+		}
+		var response map[string]json.RawMessage
+		if json.Unmarshal(raw, &response) != nil {
+			return nil, false, prompty.ErrBatchResults
+		}
+		dirty, err := redactCandidates(response)
+		if err != nil {
+			return nil, false, err
+		}
+		if dirty {
+			root[k], err = json.Marshal(response)
+			if err != nil {
+				return nil, false, prompty.ErrBatchResults
+			}
+			changed = true
+		}
+	}
+	if !changed {
+		return payload, false, nil
+	}
+	clean, err := json.Marshal(root)
+	return clean, true, err
+}
+
+func redactCandidates(response map[string]json.RawMessage) (bool, error) {
+	changed := false
+	for key, value := range response {
+		if !strings.EqualFold(key, "candidates") {
+			continue
+		}
+		var candidates []map[string]json.RawMessage
+		if json.Unmarshal(value, &candidates) != nil {
+			return false, prompty.ErrBatchResults
+		}
+		for _, candidate := range candidates {
+			for field := range candidate {
+				if strings.EqualFold(field, "continuationToken") || strings.EqualFold(field, "continuation_token") {
+					delete(candidate, field)
+					changed = true
+				}
+			}
+		}
+		if changed {
+			data, err := json.Marshal(candidates)
+			if err != nil {
+				return false, prompty.ErrBatchResults
+			}
+			response[key] = data
+		}
+	}
+	return changed, nil
 }
 
 func readBatchFileLine(reader *bufio.Reader, limit int) ([]byte, error) {

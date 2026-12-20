@@ -96,13 +96,13 @@ func TestToolSchemaSelectionUsesExplicitDialect(t *testing.T) {
 		{Name: "lookup", Dialect: SchemaDialect7, Parameters: JSONDocument(draft7OutputFixture)},
 	}
 	// Act.
-	compiled, err := compileToolSchemas(exec.Clone())
+	compiled, err := compileToolSchemas(t.Context(), exec.Clone())
 	// Assert.
 	require.NoError(t, err)
 	require.NoError(t, compiled["lookup"].ValidateJSON(JSONDocument(`{"value":1}`)))
 	require.ErrorIs(t, compiled["lookup"].ValidateJSON(JSONDocument(`{"value":0}`)), ErrSchemaMismatch)
 	exec.Tools[0].Dialect = SchemaDialect2020
-	_, err = compileToolSchemas(exec)
+	_, err = compileToolSchemas(t.Context(), exec)
 	require.ErrorIs(t, err, ErrSchemaUnsupported)
 }
 
@@ -129,7 +129,7 @@ func TestHelpersRejectDialectMismatchBeforeInvocation(t *testing.T) {
 			case "typed tools":
 				exec.ResponseFormat = nil
 				exec.Tools = []ToolDefinition{{Name: "lookup", Parameters: JSONDocument(draft7OutputFixture)}}
-				_, err = ExecuteWithTypedTools(context.Background(), invoker, exec, NewTypedToolRegistry())
+				_, err = PrepareToolAdmission(t.Context(), exec)
 			}
 			// Assert.
 			require.ErrorIs(t, err, ErrSchemaUnsupported)

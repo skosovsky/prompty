@@ -1,7 +1,7 @@
 # This file is licensed under the terms of the MIT license https://opensource.org/license/mit
 # Copyright (c) 2021-2025 Marat Reimers
 
-## Golden config for golangci-lint v2.14.0
+## Golden config for golangci-lint v2.16.0
 #
 # This is the best config for golangci-lint based on my experience and opinion.
 # It is very strict, but not extremely strict.
@@ -238,7 +238,7 @@ linters:
       # Default: [ switch ]
       check:
         - switch
-        - map
+        - mapliteral
 
     exhaustruct_v5:
       # List of regular expressions to match type names that should be excluded from processing.
@@ -273,11 +273,11 @@ linters:
         - ^google.golang.org/protobuf/.+Options$
         - ^gopkg.in/yaml.v3.Node$
         # Provider SDK request DTOs: optional fields and mutually exclusive union arms.
-        - ^github\.com/anthropics/anthropic-sdk-go\.(ContentBlockParamUnion|MessageNewParams|TextBlockParam|ToolInputSchemaParam|ToolResultBlockParam|ToolResultBlockParamContentUnion)$
+        - ^github\.com/anthropics/anthropic-sdk-go/v2\.(ContentBlockParamUnion|MessageNewParams|TextBlockParam|ToolInputSchemaParam|ToolResultBlockParam|ToolResultBlockParamContentUnion)$
         - ^github\.com/go-git/go-git/v5\.(CloneOptions|LogOptions|PullOptions)$
         - ^github\.com/ollama/ollama/api\.(ChatRequest|Message|Tool|ToolFunctionParameters)$
-        - ^github\.com/openai/openai-go/v3\.(ChatCompletionAssistantMessageParam|ChatCompletionAssistantMessageParamContentUnion|ChatCompletionContentPartFileFileParam|ChatCompletionMessageParamUnion|ChatCompletionMessageToolCallUnionParam|ChatCompletionNewParams|ChatCompletionNewParamsResponseFormatUnion|ChatCompletionNewParamsStopUnion|ResponseFormatJSONSchemaParam)$
-        - ^github\.com/openai/openai-go/v3/shared\.(FunctionDefinitionParam|ResponseFormatJSONSchemaJSONSchemaParam)$
+        - ^github\.com/openai/openai-go/v4\.(ChatCompletionAssistantMessageParam|ChatCompletionAssistantMessageParamContentUnion|ChatCompletionContentPartFileFileParam|ChatCompletionMessageParamUnion|ChatCompletionMessageToolCallUnionParam|ChatCompletionNewParams|ChatCompletionNewParamsResponseFormatUnion|ChatCompletionNewParamsStopUnion|ResponseFormatJSONSchemaParam)$
+        - ^github\.com/openai/openai-go/v4/shared\.(FunctionDefinitionParam|ResponseFormatJSONSchemaJSONSchemaParam)$
         - ^google\.golang\.org/genai\.(FunctionDeclaration|GenerateContentConfig|Schema|ThinkingConfig|Tool)$
         # Wire union: each variant carries only its own payload fields.
         - ^github\.com/skosovsky/prompty/internal/compiled\.contentPartWire$

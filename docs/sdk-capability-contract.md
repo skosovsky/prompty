@@ -7,10 +7,10 @@ Number-preserving contracts; they cannot recover data lost before mapping.
 
 | Provider | Arguments and continuation | Usage presence |
 |---|---|---|
-| Gemini genai v1.72.0 | FunctionCall.Args and numeric PartialArg use SDK float64 values. Finite zero/one/fractions/nested values pass. Canonical signed state persists that representation and preserves signature bytes, part association, order and ID/name. Public SDK converter owns next request encoding. | Scalar zero and absent counters are indistinguishable: zero stays unknown, nonzero known. A present UsageMetadata object alone is insufficient. |
-| Ollama v0.40.0 | ToolCallFunctionArguments.ToMap uses SDK values, including rounded float64. Canonical ordinary history persists and replays via Chat; caller json.Number outbound remains separate. Opaque provider-state translation is unavailable. | Scalar zero stays unknown; nonzero prompt/eval counters known. Available total derivation requires known operands; no invented zero or cost. |
-| OpenAI v3.73.0 Chat/Responses | Public argument strings/RawJSON retain available raw numbers; native delta assembly does not use float64. | Public JSON field metadata retains explicit zero; missing stays unknown. |
-| Anthropic v1.78.0 Messages | Public RawMessage/RawJSON retain available raw numbers; native input_json_delta retains JSON text. | Public JSON field metadata retains explicit zero; missing stays unknown. |
+| Gemini genai v1.85.0 | FunctionCall.Args and numeric PartialArg use SDK float64 values. Finite zero/one/fractions/nested values pass. Canonical signed state persists that representation and preserves signature bytes, part association, order and ID/name. Public SDK converter owns next request encoding. | Scalar zero and absent counters are indistinguishable: zero stays unknown, nonzero known. A present UsageMetadata object alone is insufficient. |
+| Ollama v0.40.25 | ToolCallFunctionArguments.ToMap uses SDK values, including rounded float64. Canonical ordinary history persists and replays via Chat; caller json.Number outbound remains separate. Opaque provider-state translation is unavailable. | Scalar zero stays unknown; nonzero prompt/eval counters known. Available total derivation requires known operands; no invented zero or cost. |
+| OpenAI v4.14.0 Chat/Responses | Public argument strings/RawJSON retain available raw numbers; native delta assembly does not use float64. | Public JSON field metadata retains explicit zero; missing stays unknown. |
+| Anthropic v2.25.0 Messages | Public RawMessage/RawJSON retain available raw numbers; native input_json_delta retains JSON text. | Public JSON field metadata retains explicit zero; missing stays unknown. |
 
 Checked validation still enforces the original admitted schema against the
 available argument value: required, type, range and additionalProperties where
@@ -55,3 +55,57 @@ remain unverified. Consumer schemas needing exact IDs/decimals require a domain
 contract decision. Review logs and private consumer probes remain local-only in
 the ignored `.cursor/` directory. See the published
 [limitation register](official-sdk-migration.md).
+
+## Model and endpoint selection
+
+All four adapters require an explicit model for new work. This includes
+native and buffered streams, OpenAI Responses, background creation, Batch
+items and Gemini cache creation. A nonempty ModelOptions.Model wins over
+WithModel. Whitespace is invalid. Reject a missing or invalid effective ID
+before file upload or transport. Existing resources use the validated handle
+identity and, for batch results, the original request digest. A new default
+cannot redirect a read. For existing resources, PreflightOperation checks the bound model against the exact profile. Only the provider resource ID enters the operation URL. Generation path rules apply to new work, including cache creation and reuse.
+
+Profiles match the exact provider, endpoint and effective model. Keep
+OpenAI Chat separate from openai.responses. Bind Gemini Developer and
+Vertex to separate endpoints. A profile for a similar model grants nothing.
+Ambiguous matching profiles, a mismatched override, unsupported MIME and
+unknown required features fail before dispatch. A simple text request
+without additional requirements needs no capability catalogue. The host
+must bind the injected SDK transport to the declared endpoint and account.
+
+Use the unprefixed Gemini Developer base URL and a `vertex+` prefix for
+Vertex endpoint identities. Keep the SDK URL unprefixed. See the
+[operator checklist](migration.md#operator-checklist).
+
+All adapter-declared reasoning settings require both CapabilityReasoning
+support and a matching ModelOptionsSchema. Apply this gate to each Batch
+item before uploading. All items for one destination must agree on the
+model family. An explicitly shared family authorizes scoped continuation
+only, never capability or budget inheritance.
+
+RuntimeDescriptor.DefaultMaxTokens records the value supplied for omitted
+max_tokens. Anthropic sends 1024 and checks it against the effective schema.
+Gemini accepts explicit values only within the positive int32 range.
+Malformed Responses models never authorize Previous. See
+[model migration](migration.md#explicit-model-selection).
+
+Use `Prepare` to verify the actual stream mode and implementation. A native
+translator repeating validation can use `adapter.PreflightTranslation` to
+preserve an explicit native requirement. Set
+`RuntimeDescriptor.ToolResultMediaCapability` for endpoints such as Gemini
+that need a separate capability for media inside function results.
+`adapter.HasFunctionResultMedia` detects these parts. The host need not
+duplicate inferred capabilities in its request.
+
+A stored call or result requires `tools` on the destination profile, including
+Batch and cache inputs without fresh declarations. ID-less history also
+requires `tool_name_correlation`. Gemini cache creation checks input and tool
+schemas independently of generation options, even with native schema mapping
+or media in a function result.
+
+`RuntimeDescriptor.NativeOnlyCapability` adds the native stream requirement
+to a provider control. `StructuredOutputMIME` records a fixed MIME imposed by
+the schema mapper. For signed Gemini and Anthropic responses preserve the
+profile-aware parser on wrappers, as described in
+[migration](migration.md#preserving-the-selected-model-through-parsing).

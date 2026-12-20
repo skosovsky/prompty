@@ -30,6 +30,7 @@ type Request struct {
 // Adapter implements adapter.ProviderAdapter for the Google Gemini (genai) API.
 // Req = *Request, Resp = *genai.GenerateContentResponse.
 type Adapter struct {
+	exchange            *generationExchange
 	defaultModel        string
 	client              *genai.Client
 	responseLimit       int
@@ -68,14 +69,15 @@ func WithResponsePayloadLimit(limit int) Option {
 	return func(a *Adapter) { a.responseLimit = limit }
 }
 
-// New returns an Adapter with default model "gemini-2.0-flash".
+// New requires an explicit model via WithModel or the execution.
 func New(opts ...Option) *Adapter {
 	a := &Adapter{
+		exchange:            nil,
 		client:              nil,
 		endpoint:            "",
 		profiles:            nil,
 		cacheAccountBinding: "",
-		defaultModel:        "gemini-2.0-flash",
+		defaultModel:        "",
 		responseLimit:       defaultResponsePayloadLimit,
 		nativeJSONSchema:    false,
 	}
@@ -85,30 +87,71 @@ func New(opts ...Option) *Adapter {
 	return a
 }
 
+func (a *Adapter) modelCollections() []string {
+	if a.client != nil && a.client.ClientConfig().Backend == genai.BackendVertexAI {
+		return nil
+	}
+	return []string{"models", "tunedModels"}
+}
+
 // RuntimeDescriptor exposes adapter runtime metadata.
 func (a *Adapter) RuntimeDescriptor() adapter.RuntimeDescriptor {
 	endpoint := a.endpoint
+	if a.client != nil && !matchesBackend(a.client.ClientConfig(), endpoint) {
+		endpoint = ""
+	}
 	if endpoint == "" && a.client == nil {
 		endpoint = "https://generativelanguage.googleapis.com"
 	}
 	return adapter.CloneRuntimeDescriptor(
-		adapter.RuntimeDescriptor{HostedToolCapabilities: nil, MessageAnnotationCapabilities: nil,
-			Name: wireGemini, Endpoint: endpoint, DefaultModel: a.defaultModel,
-			Profiles:          a.profiles,
-			ReasoningSettings: []string{"thinking", "thinking_budget", "thinking_level"},
+		adapter.RuntimeDescriptor{
+			HostedToolCapabilities:        nil,
+			MessageAnnotationCapabilities: nil,
+			Name:                          wireGemini,
+			Endpoint:                      endpoint,
+			ModelCollections:              a.modelCollections(),
+			ModelInPath:                   true,
+			DefaultModel:                  a.defaultModel,
+			DefaultMaxTokens:              0,
+			ToolResultMediaCapability:     CapabilityFunctionResultMedia,
+			NativeOnlyCapability:          CapabilityIncrementalToolArguments,
+			StructuredOutputMIME:          jsonMediaType,
+			Profiles:                      a.profiles,
+			ReasoningSettings:             []string{"thinking", "thinking_budget", "thinking_level"},
 		},
 	)
 }
 
+// Keep backend identity even behind a gateway shared by both Google APIs.
+// Opaque endpoint references remain the host's responsibility.
+func matchesBackend(config genai.ClientConfig, endpoint string) bool {
+	base, vertex := strings.CutPrefix(endpoint, "vertex+")
+	if strings.TrimSpace(base) == "" || vertex != (config.Backend == genai.BackendVertexAI) {
+		return false
+	}
+	// A URL-like value must match the SDK URL even if its scheme is upper-case.
+	if strings.ContainsAny(base, ":/\\") {
+		return strings.TrimSuffix(base, "/") == strings.TrimSuffix(config.HTTPOptions.BaseURL, "/")
+	}
+	return true
+}
+
 // WithProfiles declares caller-owned knowledge for the injected client's actual
 // endpoint. This option does not configure transport; the caller must bind the
-// SDK client to the same endpoint. Unknown models retain unknown capabilities.
+// SDK client to the same endpoint. Prefix Vertex identities (including profile
+// identities) with "vertex+" while keeping the SDK BaseURL unchanged.
 func WithProfiles(endpoint string, profiles ...prompty.CapabilityProfile) Option {
 	snapshot := adapter.CloneRuntimeDescriptor(
 		adapter.RuntimeDescriptor{
 			Name:                          "",
 			Endpoint:                      "",
+			ModelCollections:              nil,
+			ModelInPath:                   true,
 			DefaultModel:                  "",
+			DefaultMaxTokens:              0,
+			ToolResultMediaCapability:     "",
+			NativeOnlyCapability:          "",
+			StructuredOutputMIME:          "",
 			ReasoningSettings:             nil,
 			HostedToolCapabilities:        nil,
 			MessageAnnotationCapabilities: nil,
@@ -126,11 +169,28 @@ func (a *Adapter) Translate(exec *prompty.PromptExecution) (*Request, error) {
 	if err := a.validateTranslation(exec); err != nil {
 		return nil, err
 	}
+	if adapter.HasFunctionResultMedia(exec.Messages) {
+		if _, err := adapter.PreflightTranslation(a.RuntimeDescriptor(), exec); err != nil {
+			return nil, err
+		}
+	}
+	if a.nativeJSONSchema {
+		if err := a.validateNativeExecution(exec); err != nil {
+			return nil, err
+		}
+	}
+	return a.translateValidated(exec)
+}
+
+// translateValidated maps the input after operation-specific profile and schema checks.
+func (a *Adapter) translateValidated(exec *prompty.PromptExecution) (*Request, error) {
+	model, modelErr := adapter.ResolvePathModel(a.defaultModel, exec.ModelOptions, a.modelCollections())
+	if modelErr != nil {
+		return nil, modelErr
+	}
+
 	working := adapter.PrepareTranslateExecution(exec)
 	if err := validateGeminiCorrelation(working.Messages); err != nil {
-		return nil, err
-	}
-	if err := a.validateFunctionResultMedia(working); err != nil {
 		return nil, err
 	}
 	if stateErr := a.ValidateProviderState(working, a.destinationIdentity(working)); stateErr != nil {
@@ -141,7 +201,9 @@ func (a *Adapter) Translate(exec *prompty.PromptExecution) (*Request, error) {
 		return nil, err
 	}
 	// Model is set on the genai request, not inside Config.
-	applyModelOptions(config, exec)
+	if err := applyModelOptions(config, exec); err != nil {
+		return nil, err
+	}
 	providerSettings, err := modelProviderSettings(exec.ModelOptions)
 	if err != nil {
 		return nil, err
@@ -172,10 +234,6 @@ func (a *Adapter) Translate(exec *prompty.PromptExecution) (*Request, error) {
 	if controlErr := a.applyPartialControl(config, exec, providerSettings); controlErr != nil {
 		return nil, controlErr
 	}
-	model := a.defaultModel
-	if exec.ModelOptions != nil && exec.ModelOptions.Model != "" {
-		model = exec.ModelOptions.Model
-	}
 	// Gemini rejects requests with empty Contents; system-only prompts need a synthetic user turn.
 	if len(contents) == 0 {
 		if len(systemParts) > 0 {
@@ -195,6 +253,10 @@ func (a *Adapter) Execute(ctx context.Context, req *Request) (*genai.GenerateCon
 	if req == nil {
 		return nil, adapter.ErrNilExecution
 	}
+	if _, err := adapter.ResolvePathModel(req.Model, nil, a.modelCollections()); err != nil {
+		return nil, err
+	}
+
 	if requestsPartialArguments(req) {
 		return nil, adapter.ErrUnsupportedCapability
 	}
@@ -317,15 +379,11 @@ func (*Adapter) SupportsToolNameCorrelation() bool { return true }
 
 // ParseResponse converts *genai.GenerateContentResponse into *prompty.Response.
 func (a *Adapter) ParseResponse(resp *genai.GenerateContentResponse) (*prompty.Response, error) {
-	desc := a.RuntimeDescriptor()
+	// A raw response carries no verified request identity. Never bind signed
+	// continuation state to a fallback that the request could have overridden.
 	return a.ParseResponseForProfile(
 		resp,
-		prompty.ProfileIdentity{
-			ModelFamily: "",
-			Provider:    desc.Name,
-			Endpoint:    desc.Endpoint,
-			Model:       desc.DefaultModel,
-		},
+		prompty.ProfileIdentity{Provider: "", Endpoint: "", Model: "", ModelFamily: ""},
 	)
 }
 
@@ -488,21 +546,20 @@ func (a *Adapter) applyCacheResource(config *genai.GenerateContentConfig, exec *
 	return nil
 }
 
-func applyModelOptions(config *genai.GenerateContentConfig, exec *prompty.PromptExecution) {
+func applyModelOptions(config *genai.GenerateContentConfig, exec *prompty.PromptExecution) error {
 	if exec.ModelOptions == nil {
-		return
+		return nil
 	}
 	if exec.ModelOptions.Temperature != nil {
 		t := float32(*exec.ModelOptions.Temperature)
 		config.Temperature = &t
 	}
-	if exec.ModelOptions.MaxTokens != nil {
-		if *exec.ModelOptions.MaxTokens > math.MaxInt32 {
-			config.MaxOutputTokens = math.MaxInt32
-		} else {
-			//nolint:gosec // G115: value is <= math.MaxInt32 per branch above.
-			config.MaxOutputTokens = int32(*exec.ModelOptions.MaxTokens)
+	if tokens := exec.ModelOptions.MaxTokens; tokens != nil {
+		n := *tokens
+		if n <= 0 || n > math.MaxInt32 {
+			return fmt.Errorf("%w: max_tokens must be a positive int32", adapter.ErrUnsupportedCapability)
 		}
+		config.MaxOutputTokens = int32(n)
 	}
 	if exec.ModelOptions.TopP != nil {
 		p := float32(*exec.ModelOptions.TopP)
@@ -511,6 +568,7 @@ func applyModelOptions(config *genai.GenerateContentConfig, exec *prompty.Prompt
 	if len(exec.ModelOptions.Stop) > 0 {
 		config.StopSequences = exec.ModelOptions.Stop
 	}
+	return nil
 }
 
 func (a *Adapter) translateMessages(input []prompty.ChatMessage) ([]string, []*genai.Content, error) {
@@ -550,17 +608,13 @@ func (a *Adapter) translateMessages(input []prompty.ChatMessage) ([]string, []*g
 	return systemParts, contents, nil
 }
 
+const jsonMediaType = "application/json"
+
 func (a *Adapter) applyToolsAndResponseFormat(
 	config *genai.GenerateContentConfig,
 	exec *prompty.PromptExecution,
 	wantGoogleSearch bool,
 ) error {
-	// Request cache hints and caller-selected remote resources are distinct contracts.
-	if a.nativeJSONSchema {
-		if err := a.validateNativeExecution(exec); err != nil {
-			return err
-		}
-	}
 	if len(exec.Tools) > 0 {
 		config.Tools = []*genai.Tool{{
 			FunctionDeclarations: make([]*genai.FunctionDeclaration, 0, len(exec.Tools)),
@@ -578,6 +632,9 @@ func (a *Adapter) applyToolsAndResponseFormat(
 		}
 	}
 	if wantGoogleSearch {
+		if exec.CacheResource != nil {
+			return prompty.ErrCacheRequirement
+		}
 		searchTool := &genai.Tool{
 			//nolint:exhaustruct_v5 // SDK DTO: optional fields and unselected union arms stay zero.
 			GoogleSearch: &genai.GoogleSearch{},
@@ -589,7 +646,7 @@ func (a *Adapter) applyToolsAndResponseFormat(
 		}
 	}
 	if exec.ResponseFormat != nil && len(exec.ResponseFormat.Schema) > 0 {
-		config.ResponseMIMEType = "application/json"
+		config.ResponseMIMEType = jsonMediaType
 		schemaMap, err := prompty.SchemaMap(exec.ResponseFormat)
 		if err != nil {
 			return fmt.Errorf("response_format schema: %w", err)
@@ -605,18 +662,6 @@ func (a *Adapter) applyToolsAndResponseFormat(
 		}
 		if schema != nil {
 			config.ResponseSchema = schema
-		}
-	}
-
-	return nil
-}
-
-func (a *Adapter) validateFunctionResultMedia(working *prompty.PromptExecution) error {
-	if hasFunctionResultMedia(working.Messages) {
-		checked := working.Clone()
-		checked.Requirements.Capabilities = append(checked.Requirements.Capabilities, CapabilityFunctionResultMedia)
-		if _, err := adapter.Preflight(a.RuntimeDescriptor(), checked, "", true); err != nil {
-			return err
 		}
 	}
 

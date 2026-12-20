@@ -9,7 +9,7 @@ import (
 
 func ExampleNewBatches() {
 	// Deterministic SDK/multipart/JSONL fixture; no live provider call.
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/files":
 			writeBatchUploadFixture(w)

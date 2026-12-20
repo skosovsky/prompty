@@ -477,12 +477,12 @@ func newToolMessageWithContent(content []ContentPart) ChatMessage {
 	}
 }
 
-func newToolResultPart(toolCallID, name, text string, isError bool) ToolResultPart {
+func newToolErrorPart(toolCallID, name, text string) ToolResultPart {
 	return ToolResultPart{CachePolicy: nil,
 		ToolCallID: toolCallID,
 		Name:       name,
 		Content:    []ContentPart{TextPart{CachePolicy: nil, Text: text}},
-		IsError:    isError,
+		IsError:    true,
 	}
 }
 

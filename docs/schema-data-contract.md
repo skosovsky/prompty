@@ -58,3 +58,101 @@ walk is separate from selected-value recursion admission: a recursive named valu
 that survives dominance still requires an explicit SchemaProvider or fails.
 
 Gemini opt-in native JSON Schema still uses public ResponseJsonSchema/ParametersJsonSchema with original-schema validation. The pinned genai converter may round dynamic numeric constraints; no HTTP rewrite corrects it. Structural admission and the independent core exact-number contract do not establish exact SDK serialization. See SDK-GENAI-NUM in [the migration register](official-sdk-migration.md).
+
+## Sequential structured attempts
+
+Use `NewStructuredSteps[T](invoker, exec)` for one serial correction chain.
+`Step(ctx) (*T, *Response, error)` and the short typed helpers share request
+preparation, source validation, strict decoding and domain validation. One
+step calls Execute at most once. Invocation receives an isolated copy of the
+prepared request. The chain owns the actual history and snapshots its answer.
+The host decides whether and when to spend another attempt.
+
+| Starting state or event | DTO and diagnostic response | Transition |
+|---|---|---|
+| Ready | No result yet | Step may invoke once |
+| Preparation failure, nil answer or invalid metadata | Both nil, cause preserved | Stop |
+| Transport failure, including rate limit | No DTO. Return a metadata-valid partial answer if supplied | Stop even if output looks complete |
+| Refusal, incomplete, paused or tool-call outcome | No DTO, checked response and OutcomeError | Stop |
+| Invalid JSON document, including nonempty whitespace-only text | No DTO, checked response and ErrSchemaJSONDecode | No correction. Another explicit step uses the same input |
+| ValidationError from shape, constraints, typed decoding or Validate | No DTO, checked response and original cause | Append assistant and fixed user guidance if continuation is available |
+| Direct argument validation error (ToolCallError) instead of a transport result | No DTO, checked embedded response if available, original error | Append the matching assistant and safe tool results for its calls. Execute no tools |
+| Success | Independent DTO and checked response | Wait for host feedback or discard the chain |
+| Feedback(text) | No model call | Once after success, append the saved AssistantMessage and one nonblank host-approved user message. Return to ready |
+| Cancellation or unavailable continuation | No further dispatch from this attempt | Reject feedback and stop |
+
+The adapter checks cancellation again after the final provider state check. Cancellation observed there stops dispatch. Required terminal capture reports a CaptureError with AfterDispatch false. The canceled context prevents a new sink write.
+
+Ready() reports whether another Step is allowed now. It does not run preflight.
+The sync adapter identifies a pure output schema failure for this attempt
+and unchanged completed response only. Combined errors stop the chain. A validator error carrying cancellation, capture failure, stream protocol failure or network operation evidence cannot authorize another step, even when joined with a schema error.
+Cancellation preserves the context error, cancellation cause and any concurrent
+validation failure, including during preparation and the application check. A valid sibling of an
+invalid tool call gets the fixed batch-skipped message. Only the exact hint in a single TextPart (value or non-nil pointer) selects this message. The library rebuilds both hints without forwarding result metadata. Calls with argument
+fragments cannot enter correction history.
+
+Before Execute, every structured attempt validates the state envelopes and annotation bindings of prior messages, even when the destination is unknown. A custom SyncInvoker still verifies the actual destination before sending provider state.
+
+No automatic correction sends a request. Invalid feedback or a second feedback
+does not change history. Step cannot bypass the pending feedback. Keep the
+successful step context alive through Feedback. The chain retains it until
+feedback or disposal to preserve cancellation and deadline causes. Do not forward error strings
+as feedback. The application chooses a safe phrase, validates json.Marshal of
+its DTO, and owns budgets, backoff, access and storage. Model output, diagnostic
+responses and error details remain private host data. A transport error returned
+alongside a response always wins over any correction suggestion.
+
+
+### Host migration and cost
+
+In the [sample application](../examples/basic_chat/structured_steps/run.go),
+replace the capture wrapper, manual assistant and user turns and closure rebuild
+with Step and Feedback. An unknown error ends the loop. Only the application's
+CorrectionError grants permission for its text. A failed repair never starts
+a background retry. Use StopsStructuredCorrection(err) on a host correction before submitting it.
+It returns true for cancellation, missing, invalid, expired or incompatible provider state, a recording,
+protocol or transport failure, or a failed inspection of the original causes,
+including nested tool admission. A recorded inspection failure remains final even under wrapping. A false result grants no permission to retry.
+The host must still approve the text, check the context and enforce the budget.
+For errors from Step itself, use Ready instead of inspecting the error again. Keep the diagnostic reason accessible with errors.Is.
+The direct ValidationError or ToolCallError from an invoker without a separate
+response must carry a usable assistant turn. A tool failure also needs ordered
+error results matching all calls. Mixed transport failures cannot opt in. A provider adapter's Translate or
+Execute failure is never a direct invoker correction. The client preserves
+the error chain and discards unparsed output, including any response
+embedded in a tool error. For every outcome the adapter
+checks the arguments of each ToolCallPart against the declared schema. Both
+values and non-nil pointers participate in this check, even in a mixed list. A failed argument does not skip later checks. The error chain retains failures in call order. For refusal, incomplete, paused
+and tool-call outcomes, Step retains OutcomeError first, followed by any
+local argument error. If required capture fails after parsing and metadata validation, all three structured helpers retain OutcomeError ahead of the capture failure for these outcomes. The adapter skips document validation for these
+outcomes. A valid pause or tool call still succeeds on the untyped client.
+
+Backticks inside JSON strings are data. A DTO decoder failure remains available even when the field contains a Markdown example. A fenced document is rejected.
+
+When cancellation coincides with an operation failure, inspect both causes with errors.Is or errors.As. A panic in one error hook cannot hide an independent provider, recording or metadata failure. This includes a failed provider response recording followed by a parse failure and a failed terminal recording. The example applies the same rule to the application validator. For a tool batch, inspect each argument failure separately. An error hook that fails during correction checks stops the chain.
+
+A local comparison counted nonblank, noncomment lines from the start of the
+old application's executeStructuredWithValidator through the capture helper,
+and from the sample's CorrectionError declaration through the validation
+helpers. The old consumer used 90 lines and the new one used 85. These figures
+include budget and validation policy. They describe two examples, not a change
+to the consuming repository.
+
+| Live chain after | Capturing invoker and closure | StructuredSteps |
+|---|---:|---:|
+| One format correction | 3,104 B | 1,512 B |
+| Then one application correction | 4,784 B | 2,568 B |
+| Then a successful answer | 5,584 B | 3,232 B |
+
+Measured on darwin/arm64 with Go 1.27.5 and GOMAXPROCS=1. Each cell is the
+median live HeapAlloc increase per chain across five batches of 128 after two
+GC cycles, with a warmed schema path. Both variants used one synthetic integer,
+a string in the first response and 256 bytes of opaque state in each valid
+response. The baseline used the pre-step development closure. Results vary
+with the allocator and actual history size. Release the chain when finished.
+
+The [stream experiment](task45-performance.md) deals with provisional items
+and late refusal. Its handle saved zero setup lines. Synchronous Step exposes
+a checked response immediately and removes interception from the application.
+It does not consume a stream, execute actions or store a conversation. Keep
+the streaming iterator and the host's tool approval workflow separate.

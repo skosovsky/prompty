@@ -2,16 +2,19 @@ package openai
 
 import (
 	"bytes"
+	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
-	"strings"
+	"slices"
 
-	"github.com/openai/openai-go/v3/responses"
+	"github.com/openai/openai-go/v4/responses"
 
 	"github.com/skosovsky/prompty"
 	"github.com/skosovsky/prompty/adapter"
 )
 
-const hostedHistoryAnnotation = "openai.responses.output_order"
+const hostedHistoryAnnotation = "openai.responses.output_order.v2"
 
 type responseHistoryEntry struct {
 	Source prompty.JSONDocument `json:"source,omitempty"`
@@ -19,21 +22,47 @@ type responseHistoryEntry struct {
 }
 
 type responseHistoryManifest struct {
-	Scope prompty.ProfileIdentity `json:"scope"`
-	Items []responseHistoryEntry  `json:"items"`
+	ID      string                  `json:"response_id"`
+	Account string                  `json:"account"`
+	Schema  string                  `json:"schema,omitempty"`
+	Digest  string                  `json:"digest,omitempty"`
+	Scope   prompty.ProfileIdentity `json:"scope"`
+	Items   []responseHistoryEntry  `json:"items"`
 }
 
-func preserveHostedHistory(items []responses.ResponseOutputItemUnion, response *prompty.Response,
-	profile prompty.ProfileIdentity,
+func (m responseHistoryManifest) checksum(states []prompty.PartState) string {
+	m.Digest = ""
+	data, err := json.Marshal(m)
+	if err != nil {
+		return ""
+	}
+	h := sha256.New()
+	h.Write(data)
+	ordered := slices.Clone(states)
+	slices.SortFunc(ordered, func(a, b prompty.PartState) int { return cmp.Compare(a.PartIndex, b.PartIndex) })
+	for _, state := range ordered {
+		decoder := json.NewDecoder(bytes.NewReader(state.Envelope.Payload))
+		decoder.UseNumber()
+		var native any
+		if decoder.Decode(&native) != nil {
+			return ""
+		}
+		normalized, encodeErr := json.Marshal(native)
+		if encodeErr != nil {
+			return ""
+		}
+		digest := sha256.Sum256(normalized)
+		h.Write(digest[:])
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func preserveResponseHistory(items []responses.ResponseOutputItemUnion, response *prompty.Response,
+	handle prompty.RemoteResponseHandle,
 ) error {
-	hasHosted := false
-	for _, item := range items {
-		hasHosted = hasHosted || item.Type == wireWebSearchCall || item.Type == wireFileSearchCall
-	}
-	if !hasHosted {
-		return nil
-	}
-	manifest := responseHistoryManifest{Items: nil, Scope: profile}
+	profile := handle.Identity
+	manifest := responseHistoryManifest{Items: nil, Scope: profile, Account: handle.AccountBinding,
+		ID: handle.ProviderID, Schema: handle.OutputSchemaDigest, Digest: ""}
 	part := 0
 	for _, item := range items {
 		entry := responseHistoryEntry{Source: nil, Part: nil}
@@ -42,12 +71,13 @@ func preserveHostedHistory(items []responses.ResponseOutputItemUnion, response *
 			part++
 		} else {
 			entry.Source = []byte(item.RawJSON())
-			if item.Type == wireMessage {
+			if item.Type == wireMessage && item.Phase != phaseCommentary {
 				part += len(item.Content)
 			}
 		}
 		manifest.Items = append(manifest.Items, entry)
 	}
+	manifest.Digest = manifest.checksum(response.ProviderState)
 	encoded, err := json.Marshal(manifest)
 	if err != nil {
 		return prompty.ErrRemoteResponse
@@ -81,7 +111,8 @@ func decodeHostedHistory(message prompty.ChatMessage) (responseHistoryManifest, 
 			return manifest, prompty.ErrProviderState
 		}
 	}
-	if !found {
+	if !found || !responseResourceID.MatchString(manifest.ID) || manifest.Digest == "" ||
+		manifest.Digest != manifest.checksum(message.ProviderState) {
 		return manifest, prompty.ErrProviderState
 	}
 	for _, annotation := range message.MessageAnnotations {
@@ -92,13 +123,14 @@ func decodeHostedHistory(message prompty.ChatMessage) (responseHistoryManifest, 
 	return manifest, nil
 }
 
-func responseHostedHistoryInput(message prompty.ChatMessage, profile prompty.ProfileIdentity,
+func responseHistoryInput(message prompty.ChatMessage, profile prompty.ProfileIdentity, account string,
 ) ([]responses.ResponseInputItemUnionParam, error) {
 	manifest, err := decodeHostedHistory(message)
 	if err != nil {
 		return nil, err
 	}
-	if manifest.Scope != profile || message.Role != prompty.RoleAssistant || message.CachePolicy != nil ||
+	if manifest.Account != account || manifest.Scope != profile || message.Role != prompty.RoleAssistant ||
+		message.CachePolicy != nil ||
 		len(message.Metadata) != 0 {
 		return nil, prompty.ErrProviderState
 	}
@@ -107,8 +139,20 @@ func responseHostedHistoryInput(message prompty.ChatMessage, profile prompty.Pro
 	for _, state := range message.ProviderState {
 		states[state.PartIndex] = state
 	}
+	return replayResponseHistory(message, manifest, states, expected)
+}
+
+func replayResponseHistory(
+	message prompty.ChatMessage,
+	manifest responseHistoryManifest,
+	states map[int]prompty.PartState,
+	expected *prompty.Response,
+) ([]responses.ResponseInputItemUnionParam, error) {
+	profile := manifest.Scope
 	var out []responses.ResponseInputItemUnionParam
 	seen := make(map[string]bool)
+	var messages []responses.ResponseOutputItemUnion
+	toolTurn := false
 	for index, entry := range manifest.Items {
 		if (entry.Part == nil) == (len(entry.Source) == 0) {
 			return nil, prompty.ErrProviderState
@@ -118,10 +162,16 @@ func responseHostedHistoryInput(message prompty.ChatMessage, profile prompty.Pro
 			if itemErr != nil {
 				return nil, itemErr
 			}
+			toolTurn = toolTurn || item.OfFunctionCall != nil
 			out = append(out, item)
 			continue
 		}
-		item, itemErr := responseHistoryPublicItem(entry.Source, index, expected, profile)
+		var raw responses.ResponseOutputItemUnion
+		if json.Unmarshal(entry.Source, &raw) != nil {
+			return nil, prompty.ErrProviderState
+		}
+		messages = append(messages, raw)
+		item, itemErr := responseHistoryPublicItem(raw, entry.Source, index, expected, profile)
 		if itemErr != nil {
 			return nil, itemErr
 		}
@@ -132,7 +182,8 @@ func responseHostedHistoryInput(message prompty.ChatMessage, profile prompty.Pro
 		seen[id] = true
 		out = append(out, item)
 	}
-	if len(states) != 0 || !equalHostedHistoryProjection(message, expected) {
+	if checkResponseSelection(messages, toolTurn) != nil || len(states) != 0 ||
+		!equalHostedHistoryProjection(message, expected) {
 		return nil, prompty.ErrProviderState
 	}
 	return out, nil
@@ -146,42 +197,39 @@ func responseHistoryPrivateItem(message prompty.ChatMessage, states map[int]prom
 	if !present || index != len(expected.Content) || index >= len(message.Content) {
 		return zero, prompty.ErrProviderState
 	}
-	state.PartIndex = 0
-	items, err := responseMessageInput(
-		prompty.ChatMessage{
-			Annotations:             nil,
-			MessageAnnotations:      nil,
-			ContinuationUnavailable: false,
-			CachePolicy:             nil,
-			Provenance:              nil,
-			Metadata:                nil,
-			LayerKind:               "",
-			Role:                    prompty.RoleAssistant,
-			Content:                 []prompty.ContentPart{message.Content[index]},
-			ProviderState:           []prompty.PartState{state},
-		},
-		profile,
-	)
-	if err != nil || len(items) != 1 {
+	if !state.Envelope.Required || state.Envelope.Scope != profile {
 		return zero, prompty.ErrProviderState
+	}
+	item, err := privateResponseInput(state, message.Content[index])
+	if err != nil {
+		return zero, err
 	}
 	delete(states, index)
 	expected.Content = append(expected.Content, message.Content[index])
-	return items[0], nil
+	return item, nil
 }
 
-func responseHistoryPublicItem(source prompty.JSONDocument, index int, expected *prompty.Response,
+func responseHistoryPublicItem(
+	item responses.ResponseOutputItemUnion,
+	source prompty.JSONDocument,
+	index int,
+	expected *prompty.Response,
 	profile prompty.ProfileIdentity,
 ) (responses.ResponseInputItemUnionParam, error) {
 	var zero responses.ResponseInputItemUnionParam
-	var item responses.ResponseOutputItemUnion
-	if !uniqueResponseJSON(source) || json.Unmarshal(source, &item) != nil {
+	if !uniqueResponseJSON(source) {
 		return zero, prompty.ErrProviderState
 	}
 	switch item.Type {
 	case wireMessage:
-		if item.Status != wireCompleted || parseRemoteItems([]responses.ResponseOutputItemUnion{item}, expected,
-			nil, profile, responseToolContract{schemas: nil, digests: nil, forced: ""}) != nil {
+		if item.Status != wireCompleted || parseResponseParts(
+			[]responses.ResponseOutputItemUnion{item},
+			expected,
+			nil,
+			profile,
+			responseToolContract{schemas: nil, digests: nil, forced: ""},
+			true,
+		) != nil || expected.Outcome == prompty.OutcomeRefusal {
 			return zero, prompty.ErrProviderState
 		}
 	case wireWebSearchCall, wireFileSearchCall:
@@ -208,17 +256,16 @@ func responseHistoryPublicItem(source prompty.JSONDocument, index int, expected 
 }
 
 func responseHistoryItemID(source prompty.JSONDocument) string {
-	var fields struct {
-		ID string `json:"id"`
-	}
-	if json.Unmarshal(source, &fields) != nil {
+	var id string
+	value, err := sourceField(string(source), "id")
+	if err != nil || json.Unmarshal(value, &id) != nil {
 		return ""
 	}
-	return strings.TrimSpace(fields.ID)
+	return id
 }
 
 func equalHostedHistoryProjection(message prompty.ChatMessage, expected *prompty.Response) bool {
-	annotations := make([]prompty.MessageAnnotation, 0, len(message.MessageAnnotations))
+	var annotations []prompty.MessageAnnotation
 	for _, annotation := range message.MessageAnnotations {
 		if annotation.Kind != hostedHistoryAnnotation {
 			annotations = append(annotations, annotation)
@@ -231,5 +278,5 @@ func equalHostedHistoryProjection(message prompty.ChatMessage, expected *prompty
 	}
 	want, err := json.Marshal(projection{message.Content, message.Annotations, annotations})
 	got, gotErr := json.Marshal(projection{expected.Content, expected.Annotations, expected.MessageAnnotations})
-	return err == nil && gotErr == nil && bytes.Equal(want, got)
+	return err == nil && gotErr == nil && equalSSEJSON(string(want), string(got))
 }

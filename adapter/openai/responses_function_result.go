@@ -1,7 +1,7 @@
 package openai
 
 import (
-	"github.com/openai/openai-go/v3/responses"
+	"github.com/openai/openai-go/v4/responses"
 
 	"github.com/skosovsky/prompty"
 	"github.com/skosovsky/prompty/adapter"

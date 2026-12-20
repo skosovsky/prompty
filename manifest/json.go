@@ -3,8 +3,10 @@ package manifest
 import (
 	"bytes"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"io"
+	"strings"
 
 	"github.com/skosovsky/prompty"
 )
@@ -22,6 +24,17 @@ func (JSONParser) Unmarshal(in []byte, out any) error {
 	raw, ok := out.(*RawManifest)
 	if !ok {
 		return errors.New("manifest: out must be *RawManifest")
+	}
+	// Preserve exact numbers with the decoder below, but reject duplicate
+	// keys, malformed Unicode and case aliases before it can merge selectors.
+	var fields map[string]json.RawMessage
+	if err := jsonv2.Unmarshal(in, &fields); err != nil {
+		return err
+	}
+	for name := range fields {
+		if name != "model_options" && strings.EqualFold(name, "model_options") {
+			return errors.New("manifest: invalid model_options spelling")
+		}
 	}
 	var wire struct {
 		ID              string                    `json:"id"`

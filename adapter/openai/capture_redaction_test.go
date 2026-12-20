@@ -9,8 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
+	"github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
 	"github.com/stretchr/testify/require"
 
 	"github.com/skosovsky/prompty"
@@ -48,7 +48,7 @@ func TestSDKCaptureHostPolicyKeepsCredentialsAndPayloadOutOfSink(t *testing.T) {
 			var calls atomic.Int32
 			requests := make(chan *http.Request, 1)
 			bodies := make(chan []byte, 1)
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
 				requests <- r
 				body, err := io.ReadAll(r.Body)
@@ -74,7 +74,11 @@ func TestSDKCaptureHostPolicyKeepsCredentialsAndPayloadOutOfSink(t *testing.T) {
 				}
 			}))
 			defer server.Close()
-			sdk := openai.NewClient(option.WithBaseURL(server.URL), option.WithAPIKey("private-credential"))
+			sdk := openai.NewClient(
+				option.WithHTTPClient(server.Client()),
+				option.WithBaseURL(server.URL),
+				option.WithAPIKey("private-credential"),
+			)
 			profile := prompty.CapabilityProfile{
 				Identity:   prompty.ProfileIdentity{Provider: "openai", Endpoint: server.URL, Model: "fixture"},
 				Provenance: "local SDK host policy fixture",

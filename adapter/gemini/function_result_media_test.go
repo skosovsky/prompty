@@ -36,16 +36,21 @@ func mediaResultFixtureAdapter(t *testing.T, server *httptest.Server, backend ge
 		HTTPOptions: genai.HTTPOptions{BaseURL: server.URL, APIVersion: "v1beta"},
 	})
 	require.NoError(t, err)
+	endpoint := server.URL
+	if backend == genai.BackendVertexAI {
+		endpoint = "vertex+" + endpoint
+	}
 	profile := prompty.CapabilityProfile{
-		Identity:   prompty.ProfileIdentity{Provider: "gemini", Endpoint: server.URL, Model: "fixture"},
+		Identity:   prompty.ProfileIdentity{Provider: "gemini", Endpoint: endpoint, Model: "fixture"},
 		Provenance: "offline SDK fixture, not live conformance",
 		Capabilities: map[string]prompty.CapabilitySupport{
+			prompty.CapabilityTools:        prompty.CapabilitySupported,
 			CapabilityFunctionResultMedia:  prompty.CapabilitySupported,
 			prompty.CapabilityNativeStream: prompty.CapabilitySupported,
 		},
 		InputMIME: []string{"image/png", "image/jpeg", "image/webp"},
 	}
-	return New(WithClient(sdk), WithModel("fixture"), WithProfiles(server.URL, profile))
+	return New(WithClient(sdk), WithModel("fixture"), WithProfiles(endpoint, profile))
 }
 
 //nolint:gocognit // Keep the complete ordered provider fixture and its assertions in one scenario.
@@ -171,5 +176,56 @@ func TestFunctionResultMediaUnsupportedZeroIO(t *testing.T) {
 			require.Error(t, err)
 			require.Zero(t, calls.Load())
 		})
+	}
+}
+
+func TestVertexCannotReuseDeveloperEndpoint(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	server := httptest.NewServer(
+		http.HandlerFunc(
+			func(w http.ResponseWriter, _ *http.Request) { calls.Add(1); w.WriteHeader(http.StatusBadRequest) },
+		),
+	)
+	defer server.Close()
+	vertex := mediaResultFixtureAdapter(t, server, genai.BackendVertexAI)
+	developer := mediaResultFixtureAdapter(t, server, genai.BackendGeminiAPI)
+	for _, sdk := range []*genai.Client{vertex.client, developer.client} {
+		endpoint := server.URL
+		if sdk.ClientConfig().Backend == genai.BackendGeminiAPI {
+			endpoint = "vertex+" + endpoint
+		}
+		client := adapter.NewClient(New(WithClient(sdk), WithModel("fixture"), WithProfiles(endpoint)))
+		_, err := client.Execute(t.Context(), prompty.SimplePrompt("fixture"))
+		require.ErrorIs(t, err, adapter.ErrNoRuntimeDescriptor)
+		require.Zero(t, calls.Load())
+	}
+}
+
+func TestURLBindingIsNotOpaque(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	server := httptest.NewServer(
+		http.HandlerFunc(
+			func(w http.ResponseWriter, _ *http.Request) { calls.Add(1); w.WriteHeader(http.StatusBadRequest) },
+		),
+	)
+	defer server.Close()
+	sdk := mediaResultFixtureAdapter(t, server, genai.BackendGeminiAPI).client
+	for _, endpoint := range []string{"https://other.invalid", "HTTPS://other.invalid", "Https://other.invalid", "//other.invalid", "https:other.invalid", "ftp://other.invalid"} {
+		profile := prompty.CapabilityProfile{
+			Identity:     prompty.ProfileIdentity{Provider: "gemini", Endpoint: endpoint, Model: "B"},
+			Provenance:   "fixture",
+			Capabilities: map[string]prompty.CapabilitySupport{prompty.CapabilityTools: prompty.CapabilitySupported},
+		}
+		client := adapter.NewClient(New(WithClient(sdk), WithModel("A"), WithProfiles(endpoint, profile)))
+		exec := prompty.SimplePrompt("fixture")
+		exec.ModelOptions = &prompty.ModelOptions{Model: "B"}
+		exec.Requirements.Capabilities = []string{prompty.CapabilityTools}
+
+		_, err := client.Execute(t.Context(), exec)
+
+		require.Zero(t, calls.Load())
+		require.ErrorIs(t, err, adapter.ErrNoRuntimeDescriptor)
 	}
 }

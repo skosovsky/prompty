@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/skosovsky/prompty"
+	"github.com/skosovsky/prompty/internal/fixturegit"
 	"github.com/skosovsky/prompty/manifest"
 	"github.com/skosovsky/prompty/remoteregistry"
 
@@ -16,20 +17,42 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	// go-git's file transport starts git-upload-pack with the process
+	// environment. Clear repository overrides once in this test binary
+	// before any parallel tests start. Leave numbered config pairs intact.
+	for _, key := range []string{
+		"GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
+		"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+		"GIT_NAMESPACE", "GIT_SHALLOW_FILE", "GIT_REPLACE_REF_BASE",
+	} {
+		if err := os.Unsetenv(key); err != nil {
+			panic(err)
+		}
+	}
 	goleak.VerifyTestMain(m)
 }
 
-func gitTestEnv() []string {
-	return append(
-		os.Environ(),
+func fixtureGit(ctx context.Context, dir string, args ...string) *exec.Cmd {
+	options := []string{
+		"-c",
+		"commit.gpgSign=false",
+		"-c",
+		"tag.gpgSign=false",
+		"-c",
+		"push.gpgSign=false",
+		"-c",
+		"core.hooksPath=/dev/null",
+	}
+	cmd := exec.CommandContext(ctx, "git", append(options, args...)...)
+	cmd.Dir = dir
+	cmd.Env = append(
+		fixturegit.Env(),
 		"GIT_AUTHOR_NAME=test",
 		"GIT_AUTHOR_EMAIL=test@test",
 		"GIT_COMMITTER_NAME=test",
 		"GIT_COMMITTER_EMAIL=test@test",
-		"GIT_CONFIG_COUNT=1",
-		"GIT_CONFIG_KEY_0=commit.gpgsign",
-		"GIT_CONFIG_VALUE_0=false",
 	)
+	return cmd
 }
 
 // initRepo creates a git repo in dir with one commit containing the given files (relative path -> content).
@@ -40,10 +63,8 @@ func initRepo(t *testing.T, dir string, files map[string]string) {
 		require.NoError(t, os.MkdirAll(filepath.Dir(full), 0755))     // #nosec G301 -- test helper: dir is t.TempDir()
 		require.NoError(t, os.WriteFile(full, []byte(content), 0644)) // #nosec G306 -- test helper: manifest content
 	}
-	for _, c := range []string{"git init", "git branch -M main", "git add .", "git commit -m init"} {
-		cmd := exec.Command("sh", "-c", c) // #nosec G204 -- test helper: c is from fixed list
-		cmd.Dir = dir
-		cmd.Env = gitTestEnv()
+	for _, c := range [][]string{{"init", "-b", "main"}, {"add", "."}, {"commit", "--no-gpg-sign", "-m", "init"}} {
+		cmd := fixtureGit(t.Context(), dir, c...)
 		out, err := cmd.CombinedOutput()
 		require.NoError(t, err, "run %q: %s", c, out)
 	}
@@ -67,10 +88,8 @@ func initRepoWithBranches(
 		require.NoError(t, os.MkdirAll(filepath.Dir(full), 0755))     // #nosec G301 -- test helper
 		require.NoError(t, os.WriteFile(full, []byte(content), 0644)) // #nosec G306 -- test helper
 	}
-	for _, c := range []string{"git checkout -b " + branchName, "git add .", "git commit -m branch"} {
-		cmd := exec.Command("sh", "-c", c) // #nosec G204 -- test helper: c is from fixed list
-		cmd.Dir = dir
-		cmd.Env = gitTestEnv()
+	for _, c := range [][]string{{"checkout", "-b", branchName}, {"add", "."}, {"commit", "--no-gpg-sign", "-m", "branch"}} {
+		cmd := fixtureGit(t.Context(), dir, c...)
 		out, err := cmd.CombinedOutput()
 		require.NoError(t, err, "run %q: %s", c, out)
 	}
@@ -425,4 +444,16 @@ func TestFetcher_Stat_NotFound(t *testing.T) {
 	_, err = g.Stat(ctx, "nonexistent")
 	require.Error(t, err)
 	require.ErrorIs(t, err, prompty.ErrTemplateNotFound)
+}
+
+func TestFixturePreservesExternalIndex(t *testing.T) {
+	// Arrange
+	index := filepath.Join(t.TempDir(), "external-index")
+	t.Setenv("GIT_INDEX_FILE", index)
+
+	// Act
+	initRepo(t, t.TempDir(), map[string]string{"demo.yaml": "id: demo"})
+
+	// Assert
+	require.NoFileExists(t, index)
 }

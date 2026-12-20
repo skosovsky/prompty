@@ -8,6 +8,8 @@ import (
 	"iter"
 	"testing"
 
+	"github.com/skosovsky/prompty/localtools"
+
 	"github.com/stretchr/testify/require"
 
 	"github.com/skosovsky/prompty"
@@ -165,19 +167,19 @@ func TestToolLoweringDoesNotPermitInvalidArgumentsToReachHandler(t *testing.T) {
 				checkedFixture: &checkedFixture{descriptor: fixtureDescriptor()},
 				args:           args,
 			}
-			registry := prompty.NewTypedToolRegistry()
+			registry := localtools.NewTypedToolRegistry()
 			invoked := 0
 			type input struct {
 				Value int `json:"value"`
 			}
-			tool, err := prompty.NewTypedTool(
+			tool, err := localtools.NewTypedTool(
 				"lookup",
 				func(_ context.Context, _ input) (string, error) { invoked++; return "fixture", nil },
 			)
 			require.NoError(t, err)
-			require.NoError(t, prompty.RegisterTool(registry, tool))
+			require.NoError(t, localtools.RegisterTool(registry, tool))
 			// Act.
-			_, err = prompty.ExecuteWithTypedTools(
+			_, err = localtools.ExecuteWithTypedTools(
 				context.Background(),
 				NewClient(fixture),
 				toolLoweringExecution(),

@@ -4,10 +4,11 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/anthropics/anthropic-sdk-go"
+	"github.com/anthropics/anthropic-sdk-go/v2"
 	"github.com/stretchr/testify/require"
 
 	"github.com/skosovsky/prompty"
+	"github.com/skosovsky/prompty/adapter"
 )
 
 func TestAnthropicDerivedUsageOverflowPreservesResponse(t *testing.T) {
@@ -27,7 +28,7 @@ func TestAnthropicDerivedUsageOverflowPreservesResponse(t *testing.T) {
 			// Arrange: actual SDK JSON retains presence, including explicit cache zeros.
 			var raw anthropic.Message
 			body := fmt.Sprintf(
-				`{"content":[{"type":"text","text":"answer"}],"stop_reason":"end_turn","usage":{"input_tokens":%d,"cache_read_input_tokens":%d,"cache_creation_input_tokens":%d,"output_tokens":%d}}`,
+				`{"id":"fixture","role":"assistant","type":"message","content":[{"type":"text","text":"answer"}],"stop_reason":"end_turn","usage":{"input_tokens":%d,"cache_read_input_tokens":%d,"cache_creation_input_tokens":%d,"output_tokens":%d}}`,
 				test.input,
 				test.read,
 				test.write,
@@ -74,13 +75,33 @@ func TestAnthropicOutcomeAndEmptyMetadata(t *testing.T) {
 		t.Run(string(test.reason), func(t *testing.T) {
 			t.Parallel()
 			// Arrange: no text must not destroy a refusal/incomplete outcome or known zero.
+			sequence := ""
+			if test.reason == anthropic.StopReasonStopSequence {
+				sequence = `,"stop_sequence":"END"`
+			}
 			var raw anthropic.Message
-			require.NoError(t, raw.UnmarshalJSON([]byte(`{"content":[],"stop_reason":"`+string(test.reason)+
-				`","usage":{"input_tokens":0,"output_tokens":0,"cache_read_input_tokens":0,`+
-				`"cache_creation_input_tokens":0}}`)))
+			require.NoError(
+				t,
+				raw.UnmarshalJSON(
+					[]byte(
+						`{"id":"fixture","role":"assistant","type":"message","content":[],"stop_reason":"`+string(
+							test.reason,
+						)+
+							`"`+sequence+`,"usage":{"input_tokens":0,"output_tokens":0,"cache_read_input_tokens":0,`+
+							`"cache_creation_input_tokens":0}}`,
+					),
+				),
+			)
 			// Act.
 			response, err := New().ParseResponse(&raw)
-			// Assert.
+			// Assert. Unknown stop values cannot reach an outcome error.
+			if test.reason == "future_stop_reason" {
+				require.ErrorIs(t, err, adapter.ErrInvalidResponse)
+				require.True(t, response.ContinuationUnavailable)
+				require.Empty(t, response.FinishReason)
+				require.Equal(t, prompty.UsageKnown, response.Usage.Availability())
+				return
+			}
 			require.NoError(t, err)
 			require.Empty(t, response.Content)
 			require.Equal(t, test.outcome, response.Outcome)
@@ -133,7 +154,7 @@ func TestAnthropicToolUseOutcome(t *testing.T) {
 	// Arrange.
 	var raw anthropic.Message
 	require.NoError(t, raw.UnmarshalJSON([]byte(
-		`{"content":[{"type":"tool_use","id":"call","name":"lookup","input":{}}],"stop_reason":"tool_use"}`,
+		`{"id":"fixture","role":"assistant","type":"message","content":[{"type":"tool_use","id":"call","name":"lookup","input":{}}],"stop_reason":"tool_use"}`,
 	)))
 	// Act.
 	response, err := New().ParseResponse(&raw)

@@ -91,15 +91,19 @@ func testStandaloneGeneratedPackage(t *testing.T, dir string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mod := "module consumerfixture\n\ngo 1.27.2\n\nrequire github.com/skosovsky/prompty v0.16.3\n\nreplace github.com/skosovsky/prompty => " + strconv.Quote(
+	mod := "module consumerfixture\n\ngo 1.27.5\n\nrequire github.com/skosovsky/prompty v0.17.3\n\nreplace github.com/skosovsky/prompty => " + strconv.Quote(
 		root,
 	) + "\n"
 	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte(mod), 0600); err != nil {
 		t.Fatal(err)
 	}
-	for _, args := range [][]string{{"mod", "tidy"}, {"test", "-race", "-count=1", "./..."}, {"vet", "./..."}} {
+	for _, args := range [][]string{
+		{"go", "mod", "tidy"},
+		{"python3", filepath.Join(root, "scripts/check.py"), "test", "."},
+		{"go", "vet", "./..."},
+	} {
 		// Arrange.
-		cmd := exec.CommandContext(t.Context(), "go", args...)
+		cmd := exec.CommandContext(t.Context(), args[0], args[1:]...)
 		cmd.Dir = dir
 		cmd.Env = append(os.Environ(), "GOWORK=off")
 
@@ -108,7 +112,8 @@ func testStandaloneGeneratedPackage(t *testing.T, dir string) {
 
 		// Assert.
 		if err != nil {
-			t.Fatalf("standalone generated package go %v: %v\n%s", args, err, output)
+			t.Fatalf("standalone generated package %v: %v\n%s", args, err, output)
 		}
+		t.Logf("standalone %v exit 0\n%s", args, output)
 	}
 }

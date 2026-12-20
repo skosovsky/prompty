@@ -4,7 +4,7 @@ import (
 	"iter"
 	"sync"
 
-	"github.com/openai/openai-go/v3/responses"
+	"github.com/openai/openai-go/v4/responses"
 
 	"github.com/skosovsky/prompty"
 )
@@ -31,10 +31,18 @@ func (h *responseStreamHandle) ObserveLifecycle(observer prompty.StreamLifecycle
 
 func (h *responseStreamHandle) Close() error { return h.stream.Close() }
 
-func (h *responseStreamHandle) Status() prompty.StreamStatus { return h.stream.Status() }
+func (h *responseStreamHandle) Status() prompty.StreamStatus {
+	status := h.stream.Status()
+	// A retained copy cannot be revoked after cancellation or a late error.
+	// Only the successful terminal snapshot may become assistant history.
+	if status.Result != nil && status.State != prompty.StreamCompleted {
+		status.Result.ContinuationUnavailable = true
+	}
+	return status
+}
 
 func (h *responseStreamHandle) RemoteResult() *prompty.RemoteResponseResult {
-	status := h.stream.Status()
+	status := h.Status()
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	result := &prompty.RemoteResponseResult{Handle: nil,
@@ -43,6 +51,11 @@ func (h *responseStreamHandle) RemoteResult() *prompty.RemoteResponseResult {
 	}
 	if h.known {
 		owned := prompty.CloneRemoteResponseHandle(h.handle)
+		if owned.Status == prompty.RemoteResponseCompleted &&
+			(status.State == prompty.StreamRunning || status.State == prompty.StreamCanceled) {
+			owned.Status = prompty.RemoteResponseUnknown
+			owned.ToolCalls = nil
+		}
 		result.Handle = &owned
 	}
 	if status.Result != nil {
@@ -70,16 +83,17 @@ func (h *responseStreamHandle) observeResponse(raw *responses.Response) error {
 		return prompty.ErrRemoteResponseUnknown
 	}
 	identity := ""
-	if raw.JSON.ID.Valid() && responseResourceID.MatchString(raw.ID) && uniqueResponseJSON([]byte(raw.RawJSON())) {
+	if raw.JSON.ID.Valid() && verifiedID(raw.RawJSON(), "id", raw.ID) && responseResourceID.MatchString(raw.ID) &&
+		uniqueResponseJSON([]byte(raw.RawJSON())) {
 		identity = raw.ID
 	}
 	if identity != "" && (!h.known || h.handle.ProviderID == identity) {
 		h.handle.ProviderID = identity
 		h.known = true
 	}
-	if !h.known || raw.ID != h.handle.ProviderID || !raw.JSON.ID.Valid() ||
-		!raw.JSON.Model.Valid() || !raw.JSON.Status.Valid() || raw.Model != h.handle.Identity.Model ||
-		!uniqueResponseJSON([]byte(raw.RawJSON())) {
+	model, modelErr := observedModel(raw.RawJSON(), raw.Model)
+	if modelErr != nil || model != h.handle.Identity.Model || identity == "" || identity != h.handle.ProviderID ||
+		!raw.JSON.Model.Valid() || !raw.JSON.Status.Valid() {
 		return prompty.ErrRemoteResponseUnknown
 	}
 	status := prompty.RemoteResponseStatus(raw.Status)
@@ -101,6 +115,11 @@ func (h *responseStreamHandle) observeResponse(raw *responses.Response) error {
 	}
 	if h.handle.Status == prompty.RemoteResponseRunning && status == prompty.RemoteResponseQueued {
 		return prompty.ErrStreamProtocol
+	}
+	// Terminal output and its tool bindings are still pending reconciliation.
+	// Never expose a transient completed handle to concurrent RemoteResult calls.
+	if status == prompty.RemoteResponseCompleted {
+		status = prompty.RemoteResponseUnknown
 	}
 	h.handle.Status = status
 	return nil

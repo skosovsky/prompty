@@ -41,7 +41,7 @@ func composedCachePolicyExecution(t *testing.T) *prompty.PromptExecution {
 func TestComposeCachePolicy_Anthropic(t *testing.T) {
 	t.Parallel()
 	exec := composedCachePolicyExecution(t)
-	params, err := anthropicadapter.New().Translate(exec)
+	params, err := anthropicadapter.New(anthropicadapter.WithModel("fixture")).Translate(exec)
 	require.NoError(t, err)
 	require.NotEmpty(t, params.System)
 	require.NotNil(t, params.System[0].CacheControl)
@@ -52,7 +52,7 @@ func TestComposeCachePolicy_OpenAI(t *testing.T) {
 	t.Parallel()
 	exec := composedCachePolicyExecution(t)
 	want := exec.Messages[0].CachePolicy
-	_, err := openaiadapter.New().Translate(exec)
+	_, err := openaiadapter.New(openaiadapter.WithModel("fixture")).Translate(exec)
 	require.NoError(t, err)
 	assert.Equal(t, want, exec.Messages[0].CachePolicy)
 }
@@ -61,7 +61,7 @@ func TestComposeCachePolicy_Gemini(t *testing.T) {
 	t.Parallel()
 	exec := composedCachePolicyExecution(t)
 	want := exec.Messages[0].CachePolicy
-	_, err := geminiadapter.New().Translate(exec)
+	_, err := geminiadapter.New(geminiadapter.WithModel("fixture")).Translate(exec)
 	require.NoError(t, err)
 	assert.Equal(t, want, exec.Messages[0].CachePolicy)
 }
@@ -70,7 +70,7 @@ func TestComposeCachePolicy_Ollama(t *testing.T) {
 	t.Parallel()
 	exec := composedCachePolicyExecution(t)
 	want := exec.Messages[0].CachePolicy
-	_, err := ollamaadapter.New().Translate(exec)
+	_, err := ollamaadapter.New(ollamaadapter.WithModel("fixture")).Translate(exec)
 	require.NoError(t, err)
 	assert.Equal(t, want, exec.Messages[0].CachePolicy)
 }

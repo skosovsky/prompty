@@ -485,14 +485,7 @@ func ExpandRawManifest(raw *RawManifest, ctx ComposeContext) error {
 		working.Messages = msgs
 	}
 	if len(working.Imports) > 0 {
-		importManifests := make([]*RawManifest, 0, len(working.Imports))
-		for _, imp := range working.Imports {
-			child, ok := activeImports[imp.ID]
-			if !ok || child == nil {
-				continue
-			}
-			importManifests = append(importManifests, child)
-		}
+		importManifests := orderedActiveImports(working.Imports, activeImports)
 		merged, mergeErr := MergeInputSchemas(working.InputSchema, importManifests...)
 		if mergeErr != nil {
 			return mergeErr
@@ -503,6 +496,16 @@ func ExpandRawManifest(raw *RawManifest, ctx ComposeContext) error {
 	working.Imports = nil
 	*raw = *working
 	return nil
+}
+
+func orderedActiveImports(imports []RawImport, active map[string]*RawManifest) []*RawManifest {
+	manifests := make([]*RawManifest, 0, len(imports))
+	for _, imp := range imports {
+		if child := active[imp.ID]; child != nil {
+			manifests = append(manifests, child)
+		}
+	}
+	return manifests
 }
 
 func resolveActiveImports(

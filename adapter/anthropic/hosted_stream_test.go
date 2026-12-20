@@ -11,8 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/anthropics/anthropic-sdk-go"
-	"github.com/anthropics/anthropic-sdk-go/option"
+	"github.com/anthropics/anthropic-sdk-go/v2"
+	"github.com/anthropics/anthropic-sdk-go/v2/option"
 
 	"github.com/skosovsky/prompty/adapter"
 
@@ -212,6 +212,7 @@ func hostedStreamingFixture(t *testing.T, events []string) (prompty.Invoker, *at
 	calls := new(atomic.Int32)
 	requests := make(chan []byte, 4)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		checkMessagesVersion(t, r)
 		calls.Add(1)
 		body, _ := io.ReadAll(r.Body)
 		requests <- body

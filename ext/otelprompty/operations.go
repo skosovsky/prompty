@@ -118,12 +118,12 @@ func (t *responseStreaming) CreateStream(
 		streamCtx, span := begin(ctx, t.cfg, obs)
 		return streamCtx, func(status prompty.StreamStatus) {
 			obs.Response, obs.Err, obs.StreamStatus = status.Result, status.Err, &status
+			defer span.finishOnReturn(&obs)
 			result := stream.RemoteResult()
 			obs.Resource = ownedOperationResource(result)
 			if result != nil {
 				remoteObservation(&obs, result)
 			}
-			span.finish(obs)
 		}
 	}
 	if err := stream.ObserveLifecycle(observer); err != nil {

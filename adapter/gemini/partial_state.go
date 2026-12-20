@@ -52,6 +52,7 @@ func projectPartialSequence(
 ) ([]*genai.Part, prompty.ToolCallPart, bool, error) {
 	var canonical prompty.ToolCallPart
 	stream := generateStreamState{
+		allowPartial:     true,
 		destination:      prompty.ProfileIdentity{Provider: "", Endpoint: "", Model: "", ModelFamily: ""},
 		serial:           0,
 		finished:         false,
@@ -71,8 +72,7 @@ func projectPartialSequence(
 		decoder.DisallowUnknownFields()
 		decoder.UseNumber()
 		if decoder.Decode(&part) != nil || part.FunctionCall == nil || part.Text != "" || part.Thought ||
-			part.InlineData != nil || part.FileData != nil || part.FunctionResponse != nil ||
-			part.CodeExecutionResult != nil || part.ExecutableCode != nil || part.MediaResolution != nil || part.VideoMetadata != nil {
+			part.InlineData != nil || part.FileData != nil || unsupportedGeminiPart(&part) {
 			return nil, canonical, false, prompty.ErrProviderState
 		}
 		encoded, err := json.Marshal(&part)

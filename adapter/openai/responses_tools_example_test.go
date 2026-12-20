@@ -11,7 +11,7 @@ import (
 
 func ExampleNewResponses_localFunctions() {
 	// Offline SDK fixture; no function handler or agent loop is installed.
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		toolResponseFixture(w, responsesFunctionFixture)
 	}))
 	defer server.Close()
@@ -34,7 +34,15 @@ func ExampleNewResponses_localFunctions() {
 	if err != nil {
 		panic(err)
 	}
-	call := observed.Response.Content[0].(prompty.ToolCallPart)
+	if observed.Handle.Status != prompty.RemoteResponseCompleted ||
+		observed.Response.Outcome != prompty.OutcomeToolCalls ||
+		len(observed.Response.Content) != 1 {
+		return
+	}
+	call, ok := observed.Response.Content[0].(prompty.ToolCallPart)
+	if !ok {
+		return
+	}
 	fmt.Println(call.ID, call.Name, call.Args)
 	// Output:
 	// call_fixture lookup {"id":9007199254740993}

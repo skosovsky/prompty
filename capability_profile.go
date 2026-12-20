@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // ErrCapabilityProfile identifies malformed caller-owned profile knowledge.
@@ -17,18 +19,20 @@ func ValidateCapabilityProfile(profile CapabilityProfile) error {
 	if err := ValidateEndpointIdentity(profile.Identity.Endpoint); err != nil {
 		return err
 	}
+	if !validSelectedModel(profile.Identity) {
+		return fmt.Errorf("%w: invalid model or model family", ErrCapabilityProfile)
+	}
 	for _, field := range []struct{ path, value string }{
 		{"/identity/provider", profile.Identity.Provider},
 		{"/identity/endpoint", profile.Identity.Endpoint},
-		{"/identity/model", profile.Identity.Model},
 		{"/provenance", profile.Provenance},
 	} {
-		if strings.TrimSpace(field.value) == "" {
+		if !utf8.ValidString(field.value) || strings.TrimSpace(field.value) == "" {
 			return fmt.Errorf("%w: %s must be nonblank", ErrCapabilityProfile, field.path)
 		}
 	}
 	for capability, status := range profile.Capabilities {
-		if strings.TrimSpace(capability) == "" || !validCapabilitySupport(status) {
+		if !utf8.ValidString(capability) || strings.TrimSpace(capability) == "" || !validCapabilitySupport(status) {
 			return fmt.Errorf("%w: /capabilities has an invalid key or support state", ErrCapabilityProfile)
 		}
 	}
@@ -40,7 +44,8 @@ func ValidateCapabilityProfile(profile CapabilityProfile) error {
 	if !validProfileNames(profile.InputMIME) || !validProfileNames(profile.OutputMIME) {
 		return fmt.Errorf("%w: MIME lists have blank or duplicate entries", ErrCapabilityProfile)
 	}
-	if len(profile.ModelOptionsSchema) != 0 && !validProfileSchema(profile.ModelOptionsSchema) {
+	if len(profile.ModelOptionsSchema) != 0 &&
+		(!profile.ModelOptionsSchema.IsValid() || !validProfileSchema(profile.ModelOptionsSchema)) {
 		return fmt.Errorf("%w: /model_options_schema must be a JSON Schema object or boolean", ErrCapabilityProfile)
 	}
 	return nil
@@ -64,7 +69,7 @@ func validCapabilitySupport(status CapabilitySupport) bool {
 func validProfileNames(names []string) bool {
 	seen := make(map[string]struct{}, len(names))
 	for _, name := range names {
-		if strings.TrimSpace(name) == "" {
+		if !utf8.ValidString(name) || strings.TrimSpace(name) == "" {
 			return false
 		}
 		if _, exists := seen[name]; exists {
@@ -73,4 +78,20 @@ func validProfileNames(names []string) bool {
 		seen[name] = struct{}{}
 	}
 	return true
+}
+
+func validSelectedModel(identity ProfileIdentity) bool {
+	return identity.Model != "" && validModelScope(identity)
+}
+
+func validModelID(id string) bool {
+	return utf8.ValidString(id) &&
+		strings.IndexFunc(id, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) < 0
+}
+
+func validModelScope(identity ProfileIdentity) bool {
+	if identity.Model == "" && identity.ModelFamily == "" {
+		return false
+	}
+	return validModelID(identity.Model) && validModelID(identity.ModelFamily)
 }

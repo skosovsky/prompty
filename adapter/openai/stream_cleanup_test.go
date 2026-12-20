@@ -10,8 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
+	"github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
 	"github.com/stretchr/testify/require"
 
 	"github.com/skosovsky/prompty"
@@ -50,7 +50,7 @@ func (t *cleanupTransport) RoundTrip(request *http.Request) (*http.Response, err
 }
 
 func cleanupFixtureClient(reader io.Reader) (prompty.Invoker, *cleanupTransport) {
-	return cleanupFixtureClientModel(reader, openai.ChatModelGPT4o)
+	return cleanupFixtureClientModel(reader, openai.ChatModel("fixture-sdk"))
 }
 
 func cleanupFixtureClientModel(reader io.Reader, model string) (prompty.Invoker, *cleanupTransport) {

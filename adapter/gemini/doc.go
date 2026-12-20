@@ -10,8 +10,8 @@
 // unsupported typed-schema fields are rejected rather than silently dropped.
 //
 // Model: this adapter reads ModelOptions.Model when present and otherwise falls back
-// to the adapter's default model.
-// MaxOutputTokens is clamped to [math.MaxInt32] when max_tokens exceeds int32 range.
+// to WithModel. Without either selection translation fails.
+// Explicit max_tokens must fit a positive int32 without truncation.
 // Checked cache policy reports unsupported block markers and profile-scoped
 // implicit caching knowledge. Raw Translate rejects required unmapped intent.
 // MessageProvenance is not mapped to the Gemini provider API.

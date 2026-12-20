@@ -67,7 +67,7 @@ func TestExecuteWithStructuredOutput_SemanticValidationReturnsValidationError(t 
 	assert.JSONEq(t, `{"answer":""}`, mustTextFromParts(t, valErr.RawAssistantMessage.Content))
 	assert.Equal(
 		t,
-		"The JSON format is valid, but data violates business rules: assert.AnError general error for testing. Fix it.",
+		"The data violates business rules. Return a corrected JSON value.",
 		valErr.FeedbackPrompt,
 	)
 }

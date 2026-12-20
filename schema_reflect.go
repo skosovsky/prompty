@@ -5,13 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
-	"sort"
 	"strings"
 
 	"github.com/skosovsky/prompty/internal/jsonfield"
 )
 
-const maxSchemaDepth = 32
+const maxSchemaDepth = jsonfield.MaxDepth
 
 const schemaTypeArray = "array"
 
@@ -24,23 +23,12 @@ const schemaKeywordAnyOf = "anyOf"
 
 type schemaBuilder struct {
 	active map[reflect.Type]int
-	order  int
 }
 
 const schemaTypeString = "string"
 
-type schemaFieldCandidate struct {
-	name     string
-	field    reflect.StructField
-	owner    reflect.Type
-	optional bool
-	tagged   bool
-	depth    int
-	order    int
-}
-
 func newSchemaBuilder() *schemaBuilder {
-	return &schemaBuilder{order: 0,
+	return &schemaBuilder{
 		active: make(map[reflect.Type]int),
 	}
 }
@@ -135,11 +123,10 @@ func (b *schemaBuilder) schemaForStructType(t reflect.Type, depth int) (map[stri
 		}
 	}()
 
-	fields, err := b.collectStructFields(t, depth, false, map[reflect.Type]bool{t: true})
+	fields, err := jsonfield.Select(t, depth)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrSchemaUnsupported, err)
 	}
-	fields = resolveSchemaFieldCandidates(fields)
 
 	properties := make(map[string]any, len(fields))
 	required := make([]string, 0, len(fields))
@@ -148,9 +135,9 @@ func (b *schemaBuilder) schemaForStructType(t reflect.Type, depth int) (map[stri
 		if err != nil {
 			return nil, err
 		}
-		properties[field.name] = schema
-		if !field.optional {
-			required = append(required, field.name)
+		properties[field.Name] = schema
+		if !field.Optional {
+			required = append(required, field.Name)
 		}
 	}
 
@@ -165,59 +152,15 @@ func (b *schemaBuilder) schemaForStructType(t reflect.Type, depth int) (map[stri
 	return schema, nil
 }
 
-func (b *schemaBuilder) collectStructFields(
-	t reflect.Type,
-	depth int,
-	inheritedOptional bool,
-	embeddingPath map[reflect.Type]bool,
-) ([]schemaFieldCandidate, error) {
-	candidates := make([]schemaFieldCandidate, 0, t.NumField())
-	for field := range t.Fields() {
-		if shouldSkipSchemaField(field) {
-			continue
-		}
-
-		name, hasName, omitEmpty, ignore := parseJSONSchemaTag(field.Tag.Get("json"))
-		if ignore {
-			continue
-		}
-		baseFieldType := indirectSchemaType(field.Type)
-		if field.Anonymous && !hasName && baseFieldType.Kind() == reflect.Struct {
-			embedded, err := b.collectEmbeddedFields(baseFieldType, field.Type, depth, inheritedOptional, embeddingPath)
-			if err != nil {
-				return nil, err
-			}
-			candidates = append(candidates, embedded...)
-			continue
-		}
-
-		fieldName := name
-		if fieldName == "" {
-			fieldName = field.Name
-		}
-
-		candidates = append(candidates, schemaFieldCandidate{
-			name:     fieldName,
-			field:    field,
-			owner:    t,
-			optional: inheritedOptional || omitEmpty,
-			tagged:   hasName,
-			depth:    depth,
-			order:    b.nextOrder(),
-		})
-	}
-	return candidates, nil
-}
-
-func (b *schemaBuilder) schemaForSelectedField(candidate schemaFieldCandidate) (map[string]any, error) {
-	field, t := candidate.field, candidate.owner
-	if candidate.tagged && !jsonfield.ValidTagName(candidate.name) {
+func (b *schemaBuilder) schemaForSelectedField(candidate jsonfield.Field) (map[string]any, error) {
+	field, t := candidate.Field, candidate.Owner
+	if candidate.Tagged && !jsonfield.ValidTagName(candidate.Name) {
 		return nil, fmt.Errorf(
 			"%w: field %s.%s has unsupported JSON tag name %q",
 			ErrSchemaUnsupported,
 			t,
 			field.Name,
-			candidate.name,
+			candidate.Name,
 		)
 	}
 	baseFieldType, err := normalizedSchemaType(field.Type)
@@ -225,7 +168,7 @@ func (b *schemaBuilder) schemaForSelectedField(candidate schemaFieldCandidate) (
 		return nil, fmt.Errorf("schema: field %s.%s: %w", t, field.Name, err)
 	}
 
-	schema, err := b.schemaForType(field.Type, candidate.depth+1)
+	schema, err := b.schemaForType(field.Type, candidate.Depth+1)
 	if err != nil {
 		return nil, fmt.Errorf("schema: field %s.%s: %w", t, field.Name, err)
 	}
@@ -250,121 +193,6 @@ func (b *schemaBuilder) schemaForSelectedField(candidate schemaFieldCandidate) (
 	}
 
 	return schema, nil
-}
-
-func (b *schemaBuilder) nextOrder() int {
-	order := b.order
-	b.order++
-	return order
-}
-
-func shouldSkipSchemaField(field reflect.StructField) bool {
-	if field.Tag.Get("json") == "-" {
-		return true
-	}
-	if field.IsExported() {
-		return false
-	}
-	if !field.Anonymous {
-		return true
-	}
-	return indirectSchemaType(field.Type).Kind() != reflect.Struct
-}
-
-func parseJSONSchemaTag(tag string) (string, bool, bool, bool) {
-	if tag == "" {
-		return "", false, false, false
-	}
-	if tag == "-" {
-		return "", false, false, true
-	}
-	head, tail, _ := strings.Cut(tag, ",")
-	var name string
-	hasName := false
-	if head != "" {
-		name = head
-		hasName = true
-	}
-	if tail == "" {
-		return name, hasName, false, false
-	}
-	omitEmpty := false
-	for opt := range strings.SplitSeq(tail, ",") {
-		if opt == "omitempty" || opt == "omitzero" {
-			omitEmpty = true
-		}
-	}
-	return name, hasName, omitEmpty, false
-}
-
-func resolveSchemaFieldCandidates(candidates []schemaFieldCandidate) []schemaFieldCandidate {
-	grouped := make(map[string][]schemaFieldCandidate)
-	order := make([]string, 0, len(candidates))
-	seen := make(map[string]bool, len(candidates))
-
-	for _, candidate := range candidates {
-		grouped[candidate.name] = append(grouped[candidate.name], candidate)
-		if !seen[candidate.name] {
-			order = append(order, candidate.name)
-			seen[candidate.name] = true
-		}
-	}
-
-	resolved := make([]schemaFieldCandidate, 0, len(grouped))
-	for _, name := range order {
-		group := grouped[name]
-		if winner, ok := resolveSchemaFieldGroup(group); ok {
-			resolved = append(resolved, winner)
-		}
-	}
-
-	sort.Slice(resolved, func(i, j int) bool {
-		return resolved[i].order < resolved[j].order
-	})
-	return resolved
-}
-
-func resolveSchemaFieldGroup(group []schemaFieldCandidate) (schemaFieldCandidate, bool) {
-	if len(group) == 0 {
-		return schemaFieldCandidate{}, false
-	}
-
-	minDepth := group[0].depth
-	for _, candidate := range group[1:] {
-		if candidate.depth < minDepth {
-			minDepth = candidate.depth
-		}
-	}
-
-	filtered := make([]schemaFieldCandidate, 0, len(group))
-	tagged := make([]schemaFieldCandidate, 0, len(group))
-	for _, candidate := range group {
-		if candidate.depth != minDepth {
-			continue
-		}
-		filtered = append(filtered, candidate)
-		if candidate.tagged {
-			tagged = append(tagged, candidate)
-		}
-	}
-
-	if len(tagged) > 0 {
-		filtered = tagged
-	}
-	if len(filtered) != 1 {
-		return schemaFieldCandidate{}, false
-	}
-	return filtered[0], true
-}
-
-func indirectSchemaType(t reflect.Type) reflect.Type {
-	for range maxSchemaDepth {
-		if t.Kind() != reflect.Pointer {
-			break
-		}
-		t = t.Elem()
-	}
-	return t
 }
 
 func isPointerType(t reflect.Type) bool {
@@ -431,22 +259,4 @@ func quotedJSONSchema(t reflect.Type) (map[string]any, error) {
 
 func nullableInferredSchema(schema map[string]any) map[string]any {
 	return map[string]any{schemaKeywordAnyOf: []any{schema, map[string]any{schemaKeywordType: "null"}}}
-}
-
-func (b *schemaBuilder) collectEmbeddedFields(
-	base, field reflect.Type,
-	depth int,
-	optional bool,
-	path map[reflect.Type]bool,
-) ([]schemaFieldCandidate, error) {
-	if path[base] {
-		return nil, nil
-	}
-	if depth+1 >= maxSchemaDepth {
-		return nil, fmt.Errorf("%w: recursive embedded type %s", ErrSchemaUnsupported, base)
-	}
-	path[base] = true
-	fields, err := b.collectStructFields(base, depth+1, optional || isPointerType(field), path)
-	delete(path, base)
-	return fields, err
 }

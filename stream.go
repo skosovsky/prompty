@@ -6,8 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"reflect"
 	"slices"
 	"sync"
+
+	"github.com/skosovsky/prompty/internal/errclass"
 )
 
 // StreamMode is chosen explicitly; native never falls back to a buffered call.
@@ -96,6 +99,20 @@ func WithStreamCaptureObserver(observer StreamCaptureObserver) StreamOption {
 // StreamOption configures a handle before consumption.
 type StreamOption func(*Stream)
 
+// WithStreamFailurePrefix lets a source recover a previously accepted prefix
+// if cancellation prevented its first data event. The callback runs after
+// source shutdown, before capture. It must return only prior evidence, never
+// content from the canceled request. A prefix cannot authorize continuation.
+func WithStreamFailurePrefix(prefix func() *ResponseChunk) StreamOption {
+	return func(s *Stream) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.status.State == StreamCreated && !s.used {
+			s.failurePrefix = prefix
+		}
+	}
+}
+
 // WithStreamFinalizer installs a final validation port. It never runs after partial
 // transport/protocol failure or consumer cancellation, and does not mutate the result.
 func WithStreamFinalizer(finalizer StreamFinalizer) StreamOption {
@@ -108,12 +125,15 @@ func WithStreamFinalizer(finalizer StreamFinalizer) StreamOption {
 type Stream struct {
 	mu                 sync.Mutex
 	ctx                context.Context
+	lifetime           *streamContext
 	cancel             context.CancelFunc
 	source             func(context.Context) iter.Seq2[*ResponseChunk, error]
 	status             StreamStatus
 	used               bool
 	finalizer          StreamFinalizer
-	chunkValidator     func(*ResponseChunk) error
+	receivedData       bool
+	failurePrefix      func() *ResponseChunk
+	validation         streamValidation
 	captureObserver    StreamCaptureObserver
 	frameObserver      StreamFrameObserver
 	partBindings       map[string]streamPartBinding
@@ -124,6 +144,57 @@ type Stream struct {
 	sourceCancel       context.CancelFunc
 }
 
+// streamContext also polls its parent at operation boundaries. A parent
+// can close Done before its cancellation callback reaches a child. In that
+// interval, forward the cause and close our own Done before returning Err.
+type streamContext struct {
+	context.Context
+
+	invocation context.Context
+	parent     context.Context
+	cancel     context.CancelCauseFunc
+	once       sync.Once
+	err        error
+}
+
+func newStreamContext(parent context.Context) (*streamContext, context.CancelFunc) {
+	child, cancel := context.WithCancelCause(parent)
+	ctx := &streamContext{Context: child, invocation: nil, parent: parent, cancel: cancel, once: sync.Once{}, err: nil}
+	return ctx, func() { cancel(nil) }
+}
+
+// An invoker can introduce another child (for example a request timeout).
+// Keep both the original invocation and the invoker's narrower lifetime.
+func (c *streamContext) parentFailure() (error, error) {
+	for _, ctx := range [...]context.Context{c.invocation, c.parent} {
+		if ctx != nil {
+			if err := ctx.Err(); err != nil {
+				return err, context.Cause(ctx)
+			}
+		}
+	}
+	return nil, nil //nolint:nilnil // Both contexts are still live.
+}
+
+func (c *streamContext) Err() error {
+	var cause error
+	err := c.Context.Err()
+	forward := err == nil
+	if forward {
+		err, cause = c.parentFailure()
+		if err == nil {
+			return nil
+		}
+	}
+	// CancelCauseFunc sets Canceled even for an expired deadline.
+	// Preserve the first observed sentinel across subsequent calls.
+	c.once.Do(func() { c.err = err })
+	if forward {
+		c.cancel(cause)
+	}
+	return c.err
+}
+
 // NewStream constructs a lazy lifecycle handle. Creating a handle does not dispatch.
 // The source emits data/control events and a finish marker, not a terminal event.
 func NewStream(
@@ -132,14 +203,15 @@ func NewStream(
 	source func(context.Context) iter.Seq2[*ResponseChunk, error],
 	options ...StreamOption,
 ) *Stream {
-	child, cancel := context.WithCancel(ctx)
-	sourceCtx, sourceCancel := context.WithCancel(child)
+	child, cancel := newStreamContext(ctx)
+	sourceCtx, sourceCancel := newStreamContext(child)
 	stream := &Stream{
-		ctx:    child,
-		cancel: cancel,
-		source: source,
-		mu:     sync.Mutex{},
-		used:   false,
+		ctx:      child,
+		lifetime: child,
+		cancel:   cancel,
+		source:   source,
+		mu:       sync.Mutex{},
+		used:     false,
 		status: StreamStatus{
 			StopReason: "",
 			Identity:   StreamIdentity{MessageID: rand.Text(), PartIDs: nil},
@@ -178,7 +250,9 @@ func NewStream(
 			Err: nil,
 		},
 		finalizer:          nil,
-		chunkValidator:     nil,
+		failurePrefix:      nil,
+		receivedData:       false,
+		validation:         nil,
 		captureObserver:    nil,
 		sourceCtx:          sourceCtx,
 		sourceCancel:       sourceCancel,
@@ -239,6 +313,7 @@ func (s *Stream) Close() error {
 	}
 	if s.status.State == StreamCreated {
 		s.status.State, s.status.Err = StreamCanceled, context.Canceled
+		s.status.Result.ContinuationUnavailable = true
 	}
 	s.mu.Unlock()
 	s.cancel()
@@ -256,41 +331,35 @@ func (s *Stream) Events() iter.Seq2[*ResponseChunk, error] {
 		defer s.cancel()
 		closeout, observerErr := s.startLifecycleObservation()
 		defer closeout()
+		var frame frameFailures
 		if observerErr != nil {
-			observerErr = s.observeCapture(observerErr)
-			s.deliverTerminal(yield, StreamFailed, observerErr)
+			state, failure := s.observeCapture(observerErr, frame)
+			s.deliverTerminal(yield, state, failure)
 			return
 		}
-		stopped, err := s.consume(yield)
+		stopped, err := s.consume(yield, &frame)
 		if stopped {
 			s.markConsumerStopped()
-			err = s.observeCapture(errors.Join(context.Canceled, err))
+			err = errclass.Collect(context.Canceled, err)
+		}
+		err = s.finishValidation(err, &frame)
+		if stopped {
+			_, err = s.observeCapture(err, frame)
 			s.complete(StreamCanceled, err)
 			return
 		}
-		err = errors.Join(err, s.ctx.Err())
-		if err == nil && s.finalizer != nil {
-			err = s.finalizer(s.ctx, s.Status().Result)
-			if contextErr := s.ctx.Err(); contextErr != nil {
-				err = errors.Join(err, contextErr)
-			}
-		}
-		err = s.observeCapture(err)
-		err = errors.Join(err, s.ctx.Err())
-		state := StreamCompleted
-		if err != nil {
-			state = failureState(err)
-		}
+		state, err := s.observeCapture(err, frame)
 		s.deliverTerminal(yield, state, err)
 	}
 }
 
 func (s *Stream) markConsumerStopped() {
+	canceled := s.lifetime.Err() != nil
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.status.StopReason == "" {
 		s.status.StopReason = StreamStopConsumer
-		if s.ctx.Err() != nil {
+		if canceled {
 			s.status.StopReason = StreamStopCanceled
 		}
 	}
@@ -314,7 +383,7 @@ func (s *Stream) startLifecycleObservation() (func(), error) {
 	}
 	if len(callbacks) != 0 {
 		s.sourceCancel()
-		s.sourceCtx, s.sourceCancel = context.WithCancel(s.ctx)
+		s.sourceCtx, s.sourceCancel = newStreamContext(s.ctx)
 	}
 	return closeout, nil
 }
@@ -328,18 +397,126 @@ func (s *Stream) startLifecycleObserver(observer StreamLifecycleObserver) (func(
 	return finish, nil
 }
 
-func (s *Stream) observeCapture(sourceErr error) error {
-	if sourceErr != nil {
+// Keep independent failures apart until each cancellation check has run.
+// A panic in one host's Is or Unwrap must not hide another host's deadline.
+type frameFailures struct {
+	document  error
+	provider  error
+	pending   error
+	recording error
+}
+
+func (f *frameFailures) empty() bool {
+	return f.document == nil && f.pending == nil && f.recording == nil && f.provider == nil
+}
+
+// Keep cancellation and failed inspection independent through the last
+// write. A working cause must always precede one whose traversal panicked.
+type streamFailures struct {
+	protocol  error
+	canceled  []error
+	ordinary  []error
+	recording []error
+	broken    []error
+}
+
+func (f *streamFailures) add(cause error, group *[]error) {
+	if cause == nil {
+		return
+	}
+	if parts := errclass.IndependentCauses(cause); parts != nil {
+		for _, part := range parts {
+			f.add(part, group)
+		}
+		return
+	}
+	// The document comparison emits this exact sentinel. Preserve it
+	// ahead of host hooks without walking any caller-owned error tree.
+	if cause == ErrStreamProtocol { //nolint:errorlint // Only the direct marker has this precedence.
+		f.protocol = cause
+		return
+	}
+	decision, target := errclass.CheckCancellation(cause)
+	if decision == errclass.InspectionFailed {
+		f.broken = append(f.broken, cause)
+		return
+	}
+	if target != nil && !slices.Contains(f.canceled, target) {
+		f.canceled = append(f.canceled, target)
+	}
+	*group = append(*group, cause)
+}
+
+func (f *streamFailures) decision(ctx context.Context) errclass.Cancellation {
+	if f.canceled != nil || ctx.Err() != nil {
+		return errclass.Canceled
+	}
+	if f.broken != nil {
+		return errclass.InspectionFailed
+	}
+	return errclass.NotCanceled
+}
+
+func (f *streamFailures) joined(ctx context.Context, join func(...error) error) error {
+	// A validator may pass the cancellation check and panic only on a
+	// diagnostic target. Expose independent recordings before that validator.
+	causes := slices.Concat(f.recording, f.ordinary, f.broken)
+	err := join(causes...)
+	if f.protocol != nil {
+		err = errors.Join(f.protocol, err)
+	}
+	if ctx.Err() != nil {
+		err = errors.Join(ctx.Err(), err)
+	}
+	for _, target := range f.canceled {
+		err = &streamCancellationError{error: err, cause: target}
+	}
+	return err
+}
+
+func (s *Stream) observeCapture(sourceErr error, frame frameFailures) (StreamState, error) {
+	if sourceErr != nil || !frame.empty() {
+		if s.failurePrefix != nil && s.ctx.Err() != nil {
+			sourceErr = errclass.Collect(sourceErr, s.restoreFailurePrefix())
+		}
 		s.revokeFailedContinuation()
 	}
-	if s.captureObserver == nil {
-		return sourceErr
+	var failures streamFailures
+	failures.add(frame.document, &failures.ordinary)
+	failures.add(sourceErr, &failures.ordinary)
+	failures.add(frame.pending, &failures.ordinary)
+	failures.add(frame.provider, &failures.recording)
+	failures.add(frame.recording, &failures.recording)
+	if s.captureObserver != nil {
+		raw := failures.joined(s.ctx, errors.Join)
+		ctx := errclass.ForCapture(s.ctx, failures.decision(s.ctx), raw)
+		captureErr := s.captureTerminal(ctx, failures.joined(s.ctx, errclass.JoinIndependent))
+		if errclass.CaptureDecision(ctx) == errclass.InspectionFailed && failures.broken == nil {
+			// A later diagnostic hook can fail after cancellation inspection.
+			failures.broken = slices.Concat(failures.recording, failures.ordinary)
+			failures.recording, failures.ordinary = nil, nil
+		}
+		failures.add(captureErr, &failures.recording)
 	}
-	report, captureErr := s.captureObserver(s.ctx, s.Status(), sourceErr)
+	err := failures.joined(s.ctx, errclass.JoinIndependent)
+	switch {
+	case s.ctx.Err() != nil || failures.canceled != nil:
+		return StreamCanceled, err
+	case failures.broken != nil:
+		return StreamFailed, errclass.PreserveFailure(err)
+	case err != nil:
+		return StreamFailed, err
+	default:
+		return StreamCompleted, nil
+	}
+}
+
+func (s *Stream) captureTerminal(ctx context.Context, sourceErr error) error {
+	report, captureErr := s.captureObserver(ctx, s.Status(), sourceErr)
 	if report != nil {
 		copyReport := CloneCaptureReport(*report)
 		if reportErr := copyReport.Validate(); reportErr != nil {
-			return errors.Join(sourceErr, captureErr, reportErr)
+			return errclass.Collect(captureErr, reportErr)
 		}
 		s.mu.Lock()
 		if s.status.State == StreamRunning {
@@ -347,10 +524,28 @@ func (s *Stream) observeCapture(sourceErr error) error {
 		}
 		s.mu.Unlock()
 	}
-	return errors.Join(sourceErr, captureErr)
+	return captureErr
 }
 
-func (s *Stream) consume(yield func(*ResponseChunk, error) bool) (bool, error) {
+// Only the adapter's private buffered frame can carry a pending error.
+// A regular source error still stops consumption before accepting any data.
+func (f *frameFailures) sourceError(mode StreamMode, chunk *ResponseChunk, err error) error {
+	failure, ok := err.(*errclass.BufferedFrameError) //nolint:errorlint // Only the exact private envelope carries a paired frame.
+	if !ok || mode != StreamBuffered {
+		return err
+	}
+	f.provider = failure.Recording
+	if chunk == nil {
+		if failure.Cause == nil {
+			return ErrStreamProtocol
+		}
+		return failure.Cause
+	}
+	f.pending = failure.Cause
+	return nil
+}
+
+func (s *Stream) consume(yield func(*ResponseChunk, error) bool, frame *frameFailures) (bool, error) {
 	if err := s.ctx.Err(); err != nil {
 		return false, err
 	}
@@ -364,12 +559,12 @@ func (s *Stream) consume(yield func(*ResponseChunk, error) bool) (bool, error) {
 	var finishOutcome Outcome
 	var finishReason string
 	for chunk, sourceErr := range s.source(s.sourceCtx) {
-		if sourceErr != nil {
+		if fatal := frame.sourceError(s.status.Mode, chunk, sourceErr); fatal != nil {
 			s.sourceCancel()
-			return false, sourceErr
+			return false, fatal
 		}
 		if contextErr := s.ctx.Err(); contextErr != nil {
-			return false, contextErr
+			return false, errclass.Collect(contextErr, s.bufferedUsage(frame, chunk))
 		}
 		var protocolErr error
 		finished, protocolErr = checkStreamEvent(chunk, finished, finishOutcome, finishReason)
@@ -380,11 +575,11 @@ func (s *Stream) consume(yield func(*ResponseChunk, error) bool) (bool, error) {
 		if chunk.Kind == StreamFinish {
 			finishOutcome, finishReason = chunk.Outcome, chunk.FinishReason
 		}
-		stopped, err := s.acceptFrame(chunk, yield)
+		stopped, err := s.acceptFrame(chunk, yield, frame)
 		if stopped {
 			return true, err
 		}
-		if err != nil {
+		if err != nil || !frame.empty() {
 			s.sourceCancel()
 			return false, err
 		}
@@ -398,35 +593,96 @@ func (s *Stream) consume(yield func(*ResponseChunk, error) bool) (bool, error) {
 	return false, s.materialize()
 }
 
-func (s *Stream) acceptFrame(chunk *ResponseChunk, yield func(*ResponseChunk, error) bool) (bool, error) {
+// A buffered response can be canceled inside its adapter's validator.
+// Only the private envelope proves that the provider already returned it.
+// Preserve validated accounting without accepting content or continuation.
+func (s *Stream) bufferedUsage(frame *frameFailures, chunk *ResponseChunk) error {
+	if frame.empty() || chunk == nil {
+		return nil
+	}
+	if _, err := checkStreamEvent(chunk, false, "", ""); err != nil {
+		return err
+	}
+	return s.accumulateFrame(cloneResponseChunk(chunk), usageOnly)
+}
+
+func (s *Stream) acceptFrame(
+	chunk *ResponseChunk,
+	yield func(*ResponseChunk, error) bool,
+	frame *frameFailures,
+) (bool, error) {
 	chunk = cloneResponseChunk(chunk)
-	if err := s.accumulate(chunk); err != nil {
+	if err := s.accumulateFrame(chunk, liveFrame); err != nil {
 		return false, err
 	}
-	var observationErr error
 	if s.frameObserver != nil {
-		observationErr = s.frameObserver(s.ctx, cloneResponseChunk(chunk))
+		frame.recording = s.frameObserver(s.ctx, cloneResponseChunk(chunk))
 	}
 	if err := s.validateChunk(chunk); err != nil {
-		return false, errors.Join(err, observationErr)
+		return false, err
+	}
+	if err := s.ctx.Err(); err != nil {
+		return false, err
 	}
 	if !yield(cloneResponseChunk(chunk), nil) {
 		s.sourceCancel()
-		return true, observationErr
+		return true, nil
 	}
-	return false, observationErr
+	return false, s.ctx.Err()
 }
 
 func (s *Stream) validateChunk(chunk *ResponseChunk) error {
-	if s.chunkValidator == nil {
+	if s.validation == nil {
 		return nil
 	}
-	return s.chunkValidator(cloneResponseChunk(chunk))
+	return s.validation.observe(cloneResponseChunk(chunk), s)
+}
+
+type streamValidation interface {
+	observe(*ResponseChunk, *Stream) error
+	interrupted(*Stream) error
+	finish(context.Context, *Response) error
+}
+
+func (s *Stream) finishValidation(err error, frame *frameFailures) error {
+	if err != nil || !frame.empty() || s.ctx.Err() != nil {
+		if s.validation != nil {
+			frame.document = s.validation.interrupted(s)
+		}
+		return errclass.Collect(err, s.ctx.Err())
+	}
+	if s.finalizer == nil && s.validation == nil {
+		return nil
+	}
+	result := s.Status().Result
+	var documentErr error
+	if s.validation != nil {
+		documentErr = s.validation.finish(s.ctx, result)
+		// A complete tool turn cannot supply the requested DTO. Its
+		// arguments still need the prepared validator after a clean EOF.
+		if documentErr != nil && !requiresArgumentCheck(result) {
+			return errclass.Collect(documentErr, s.ctx.Err())
+		}
+	}
+	if s.finalizer == nil || s.ctx.Err() != nil {
+		return errclass.Collect(documentErr, s.ctx.Err())
+	}
+	return errclass.Collect(documentErr, s.finalizer(s.ctx, result), s.ctx.Err())
+}
+
+func requiresArgumentCheck(result *Response) bool {
+	if result.Outcome == OutcomeToolCalls {
+		return true
+	}
+	return slices.ContainsFunc(result.Content, func(part ContentPart) bool {
+		_, ok := toolCallPartValue(part)
+		return ok
+	})
 }
 
 // Attach validation while the handle is still lazy. It is part of the same
 // lifecycle, not a consumer break or a replacement for the prepared finalizer.
-func (s *Stream) attachValidation(chunk func(*ResponseChunk) error, final StreamFinalizer) error {
+func (s *Stream) attachValidation(ctx context.Context, validation streamValidation) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.used {
@@ -435,17 +691,8 @@ func (s *Stream) attachValidation(chunk func(*ResponseChunk) error, final Stream
 	if s.status.State != StreamCreated {
 		return s.status.Err
 	}
-	previous := s.finalizer
-	s.chunkValidator = chunk
-	s.finalizer = func(ctx context.Context, response *Response) error {
-		if err := final(ctx, response); err != nil {
-			return err
-		}
-		if previous != nil {
-			return previous(ctx, response)
-		}
-		return nil
-	}
+	s.lifetime.invocation = ctx
+	s.validation = validation
 	return nil
 }
 
@@ -492,7 +739,14 @@ func updateObservedResponseMetadata(result *Response, chunk *ResponseChunk) {
 	if chunk.Kind == StreamFinish || chunk.FinishReason != "" {
 		result.FinishReason = chunk.FinishReason
 	}
-	if chunk.Diagnostics.Snapshot != "" {
+}
+
+// Token accounting needs the response profile even if validation was canceled.
+// Do not infer it from the requested model or retain the rejected content.
+func recordStreamUsage(result *Response, chunk *ResponseChunk, usage Usage) {
+	result.Usage = usage
+	if chunk.Diagnostics.Snapshot != "" ||
+		(result.Diagnostics.Snapshot == "" && chunk.Diagnostics.Profile.Provider != "") {
 		result.Diagnostics = CloneExecutionDiagnostics(chunk.Diagnostics)
 	}
 }
@@ -518,13 +772,21 @@ func (s *Stream) begin() error {
 	return nil
 }
 
-func (s *Stream) accumulate(chunk *ResponseChunk) error {
+type frameCommit uint8
+
+const (
+	liveFrame frameCommit = iota
+	priorPrefix
+	usageOnly
+)
+
+func (s *Stream) accumulateFrame(chunk *ResponseChunk, commit frameCommit) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.status.State != StreamRunning {
 		return s.status.Err
 	}
-	if err := s.ctx.Err(); err != nil {
+	if err := s.lifetime.Context.Err(); commit == liveFrame && err != nil {
 		return err
 	}
 	result, identity := s.accumulationCandidate(len(chunk.Finalizations) != 0)
@@ -549,6 +811,10 @@ func (s *Stream) accumulate(chunk *ResponseChunk) error {
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrStreamProtocol, err)
 	}
+	if commit == usageOnly {
+		recordStreamUsage(s.status.Result, chunk, usage)
+		return nil
+	}
 	offset := len(result.Content)
 	annotations := clonePartAnnotations(chunk.Annotations)
 	for i := range annotations {
@@ -561,12 +827,16 @@ func (s *Stream) accumulate(chunk *ResponseChunk) error {
 	result.Content = append(result.Content, cloneContentParts(chunk.Content)...)
 	chunk.Identity.MessageID = s.status.Identity.MessageID
 	identity.PartIDs = append(identity.PartIDs, chunk.Identity.PartIDs...)
-	result.Usage = usage
+	recordStreamUsage(result, chunk, usage)
 	updateObservedResponseMetadata(result, chunk)
 	if err := finalizeStreamParts(result, &identity, chunk.Finalizations, s.finalizedParts); err != nil {
 		return err
 	}
 	s.status.Result, s.status.Identity = result, identity
+	if chunk.Kind != StreamStart || usageEvidence(chunk.Usage) || chunk.Outcome != "" ||
+		chunk.FinishReason != "" || len(chunk.MessageAnnotations) != 0 {
+		s.receivedData = true
+	}
 	for _, finalization := range chunk.Finalizations {
 		s.finalizedParts[finalization.PartID] = true
 	}
@@ -603,7 +873,7 @@ func (s *Stream) materialize() error {
 	if s.status.State != StreamRunning {
 		return s.status.Err
 	}
-	if err := s.ctx.Err(); err != nil {
+	if err := s.lifetime.Context.Err(); err != nil {
 		return err
 	}
 	result := s.status.Result
@@ -637,23 +907,61 @@ func (s *Stream) materialize() error {
 func (s *Stream) revokeFailedContinuation() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.status.State == StreamRunning && streamHasContinuationEvidence(s.status.Result) {
+	if s.status.State == StreamRunning {
 		s.status.Result.ContinuationUnavailable = true
 	}
 }
 
-func streamHasContinuationEvidence(result *Response) bool {
-	return len(result.Content) != 0 || len(result.ProviderState) != 0 ||
-		HasScopedMessageAnnotations(result.MessageAnnotations)
+// Keep the context cause directly discoverable even when the operation
+// error has a broken Is method. Unwrap visits protocol markers before
+// traversing any caller-owned cancellation cause.
+type streamCancellationError struct {
+	error
+
+	cause error
+}
+
+func (e *streamCancellationError) Is(target error) bool {
+	return target != nil && reflect.ValueOf(target).Comparable() &&
+		target == e.cause
+}
+
+func (e *streamCancellationError) Unwrap() error { return e.error }
+
+// A middleware deadline can expire before the caller cancels. Retain both
+// causes, even when one has a broken error method.
+func withCancellation(ctx context.Context, state StreamState, err error) (StreamState, error) {
+	if ctx == nil {
+		return state, err
+	}
+	canceled := ctx.Err()
+	if canceled == nil {
+		return state, err
+	}
+	cause := context.Cause(ctx)
+	return StreamCanceled, &streamCancellationError{
+		error: errclass.JoinIndependent(canceled, err, cause),
+		cause: cause,
+	}
 }
 
 func (s *Stream) complete(state StreamState, err error) {
+	// Poll host contexts outside the lock. Only the library-owned child
+	// is safe to check under the lock for a racing cancellation or Close.
+	state, err = withCancellation(s.lifetime.parent, state, err)
+	state, err = withCancellation(s.lifetime.invocation, state, err)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.status.State != StreamCreated && s.status.State != StreamRunning {
 		return
 	}
-	if state != StreamCompleted && streamHasContinuationEvidence(s.status.Result) {
+	if state != StreamCanceled {
+		state, err = withCancellation(s.lifetime.Context, state, err)
+	}
+	if state != StreamCanceled && s.status.StopReason == StreamStopClosed {
+		state, err = StreamCanceled, errors.Join(context.Canceled, err)
+	}
+	if state != StreamCompleted {
 		s.status.Result.ContinuationUnavailable = true
 	}
 	if state == StreamCanceled && s.status.StopReason == "" {
@@ -696,13 +1004,6 @@ func (s *Stream) deliverTerminal(yield func(*ResponseChunk, error) bool, state S
 	)
 }
 
-func failureState(err error) StreamState {
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return StreamCanceled
-	}
-	return StreamFailed
-}
-
 // CloneResponse returns an isolated response including opaque state and diagnostics.
 func CloneResponse(resp *Response) *Response { return cloneResponse(resp) }
 
@@ -740,6 +1041,9 @@ func mergeUsage(acc, update Usage) (Usage, error) {
 		return acc, err
 	}
 	acc.Known = slices.Clone(acc.Known)
+	if update.Mode == UsageCumulative {
+		mergeEstimates(&acc, update)
+	}
 	for _, field := range update.Known {
 		target, value := usageCounter(&acc, field), usageCounter(&update, field)
 		if target == nil || value == nil {
@@ -750,7 +1054,11 @@ func mergeUsage(acc, update Usage) (Usage, error) {
 			if *value > maxInt-*target {
 				return Usage{}, fmt.Errorf("%w: counter accumulation overflow", ErrUsage)
 			}
+			estimated := *target != 0 && !slices.Contains(acc.Known, field)
 			*target += *value
+			if estimated {
+				continue
+			}
 		} else {
 			*target = *value
 		}
@@ -760,6 +1068,19 @@ func mergeUsage(acc, update Usage) (Usage, error) {
 	}
 	acc.Mode = UsageCumulative
 	return acc, nil
+}
+
+// Sparse cumulative snapshots may carry lower bounds without presence
+// evidence. Preserve them until the provider supplies an exact snapshot.
+func mergeEstimates(acc *Usage, update Usage) {
+	for _, field := range []UsageCounter{UsagePrompt, UsageCompletion, UsageTotal, UsageCacheRead, UsageCacheWrite, UsageReasoning} {
+		if slices.Contains(update.Known, field) || slices.Contains(acc.Known, field) {
+			continue
+		}
+		if estimate := *usageCounter(&update, field); estimate > 0 {
+			*usageCounter(acc, field) = estimate
+		}
+	}
 }
 
 func usageCounter(usage *Usage, field UsageCounter) *int {
@@ -779,4 +1100,37 @@ func usageCounter(usage *Usage, field UsageCounter) *int {
 	default:
 		return nil
 	}
+}
+
+func usageEvidence(u Usage) bool {
+	return len(u.Known) > 0 || u.PromptTokens != 0 || u.CompletionTokens != 0 || u.TotalTokens != 0 ||
+		u.PromptTokensCached != 0 || u.PromptTokensCacheCreation != 0 || u.CompletionTokensReasoning != 0
+}
+
+func (s *Stream) restoreFailurePrefix() error {
+	s.mu.Lock()
+	received := s.receivedData
+	s.mu.Unlock()
+	if received {
+		return nil
+	}
+	prefix := s.failurePrefix()
+	if prefix == nil {
+		return nil
+	}
+	if _, err := checkStreamEvent(prefix, false, "", ""); err != nil {
+		return err
+	}
+	prefix = cloneResponseChunk(prefix)
+	if prefix.Kind != StreamDelta && prefix.Kind != StreamUsage || prefix.Result != nil ||
+		prefix.Outcome != "" || prefix.FinishReason != "" || len(prefix.Finalizations) > 0 || len(prefix.StateUpdates) > 0 {
+		return ErrStreamProtocol
+	}
+	if err := prefix.Usage.Validate(); err != nil {
+		return errors.Join(ErrStreamProtocol, err)
+	}
+	prefix.Usage.Known = nil
+	prefix.Usage.Mode = UsageCumulative
+	prefix.ContinuationUnavailable = true
+	return s.accumulateFrame(prefix, priorPrefix)
 }

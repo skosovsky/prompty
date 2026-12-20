@@ -7,7 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/openai/openai-go/v3"
+	"github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/responses"
 	"github.com/stretchr/testify/require"
 
 	"github.com/skosovsky/prompty"
@@ -114,4 +115,33 @@ func invalidNativeUsageConformance(t *testing.T, model string) {
 	require.Equal(t, 1, terminals)
 	require.Equal(t, int32(1), transport.calls.Load())
 	require.Equal(t, int32(1), transport.body.closed.Load())
+}
+
+func TestFractionalUsageNeverConfirmsAnInteger(t *testing.T) {
+	t.Parallel()
+	// Arrange
+	var chat openai.CompletionUsage
+	var remote responses.ResponseUsage
+	require.NoError(
+		t,
+		chat.UnmarshalJSON(
+			[]byte(`{"prompt_tokens":0,"completion_tokens":7.9,"prompt_tokens_details":{"cached_tokens":2.1}}`),
+		),
+	)
+	require.NoError(
+		t,
+		remote.UnmarshalJSON(
+			[]byte(`{"input_tokens":0,"output_tokens":7.9,"input_tokens_details":{"cached_tokens":2.1}}`),
+		),
+	)
+	// Act
+	syncUsage, syncErr := usageFromOpenAI(chat)
+	remoteUsage, remoteErr := responseUsage(remote)
+	// Assert
+	require.ErrorIs(t, syncErr, prompty.ErrUsage)
+	require.ErrorIs(t, remoteErr, prompty.ErrUsage)
+	require.Equal(t, syncUsage, remoteUsage)
+	require.Equal(t, []prompty.UsageCounter{prompty.UsagePrompt}, remoteUsage.Known)
+	require.Zero(t, remoteUsage.CompletionTokens)
+	require.Zero(t, remoteUsage.PromptTokensCached)
 }

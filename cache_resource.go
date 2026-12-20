@@ -102,14 +102,15 @@ type CacheResourceManager interface {
 
 // ValidateCacheResourceHandle checks persisted shape without asserting remote existence.
 func ValidateCacheResourceHandle(handle CacheResourceHandle) error {
-	if handle.Format != CacheResourceWireFormat || (handle.ExpiresAt.IsZero() && handle.State != CacheResourceUnknown) {
+	if !validSelectedModel(handle.Identity) || handle.Format != CacheResourceWireFormat ||
+		(handle.ExpiresAt.IsZero() && handle.State != CacheResourceUnknown) {
 		return ErrCacheResource
 	}
 	if ValidateEndpointIdentity(handle.Identity.Endpoint) != nil {
 		return ErrCacheResource
 	}
 	for _, field := range []string{handle.Identity.Provider, handle.Identity.Endpoint, handle.Identity.Model, handle.AccountBinding, handle.ProviderID} {
-		if strings.TrimSpace(field) == "" {
+		if !validBindingText(field) {
 			return ErrCacheResource
 		}
 	}

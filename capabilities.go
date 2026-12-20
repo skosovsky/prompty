@@ -54,11 +54,21 @@ type ExecutionRequirements struct {
 	Capture      CaptureRequirement   `json:"capture,omitzero"`
 }
 
+// RequirementCheckKind distinguishes constraints from capability names supplied by applications.
+type RequirementCheckKind string
+
+const (
+	CheckCapability   RequirementCheckKind = ""
+	CheckModelOptions RequirementCheckKind = "model_options"
+	CheckMIME         RequirementCheckKind = "mime"
+)
+
 // RequirementCheck explains one profile decision without prompt or credentials.
 type RequirementCheck struct {
-	Requirement string            `json:"requirement"`
-	Status      CapabilitySupport `json:"status"`
-	Reason      string            `json:"reason,omitempty"`
+	Kind        RequirementCheckKind `json:"kind,omitempty"`
+	Requirement string               `json:"requirement"`
+	Status      CapabilitySupport    `json:"status"`
+	Reason      string               `json:"reason,omitempty"`
 }
 
 // ExecutionDiagnostics preserves the effective checked profile and provenance.

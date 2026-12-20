@@ -16,14 +16,14 @@ func TestNativePartialIDlessCallsAndExactProgress(t *testing.T) {
 	t.Parallel()
 	// Arrange: the provider starts one ID-less call and emits path/value fragments.
 	fragment := `{"partialArgs":[{"jsonPath":"$.n","stringValue":"large-id"},{"jsonPath":"$.text","stringValue":"warm ","willContinue":true},{"jsonPath":"$.flag","boolValue":false},{"jsonPath":"$.nil","nullValue":"NULL_VALUE"}],"willContinue":true}`
-	client, calls := geminiNativeFixture(t,
+	client, calls := vertexPartialFixture(t,
 		functionEvent(`{"name":"lookup","willContinue":true}`), functionEvent(fragment),
 		functionEvent(`{"partialArgs":[{"jsonPath":"$.text","stringValue":"weather"}],"willContinue":true}`),
 		functionEvent(`{}`), functionEvent(`{"name":"lookup","partialArgs":[{"jsonPath":"$.n","stringValue":"two"}]}`),
 		`{"candidates":[{"finishReason":"STOP"}]}`,
 	)
 	// Act: progress is provisional and visible before complete argument snapshots.
-	stream := client.ExecuteStream(t.Context(), prompty.SimplePrompt("fixture"), prompty.StreamNative)
+	stream := client.ExecuteStream(t.Context(), partialFixtureExecution(), prompty.StreamNative)
 	progress := 0
 	for frame, err := range stream.Events() {
 		require.NoError(t, err)
@@ -65,7 +65,7 @@ func TestNativePartialIDlessCallsAndExactProgress(t *testing.T) {
 func TestNativePartialProviderIDsInterleaveAndRetainOrder(t *testing.T) {
 	t.Parallel()
 	// Arrange: two equal-name calls, source IDs establish unambiguous interleaving.
-	client, calls := geminiNativeFixture(t,
+	client, calls := vertexPartialFixture(t,
 		functionEvent(`{"id":"a","name":"lookup","willContinue":true}`),
 		functionEvent(`{"id":"b","name":"lookup","willContinue":true}`),
 		functionEvent(`{"id":"b","partialArgs":[{"jsonPath":"$.n","stringValue":"two"}]}`),
@@ -73,7 +73,7 @@ func TestNativePartialProviderIDsInterleaveAndRetainOrder(t *testing.T) {
 		`{"candidates":[{"finishReason":"STOP"}]}`,
 	)
 	// Act.
-	stream := client.ExecuteStream(t.Context(), prompty.SimplePrompt("fixture"), prompty.StreamNative)
+	stream := client.ExecuteStream(t.Context(), partialFixtureExecution(), prompty.StreamNative)
 	for _, err := range stream.Events() {
 		require.NoError(t, err)
 	}
@@ -98,7 +98,7 @@ func TestNativePartialInvalidContinuationRetainsProvisionalCall(t *testing.T) {
 		t.Run(bad, func(t *testing.T) {
 			t.Parallel()
 			// Arrange: an open string cannot be finalized, overwritten or discarded.
-			client, calls := geminiNativeFixture(
+			client, calls := vertexPartialFixture(
 				t,
 				functionEvent(
 					`{"name":"lookup","partialArgs":[{"jsonPath":"$.open","stringValue":"partial","willContinue":true}],"willContinue":true}`,
@@ -107,7 +107,7 @@ func TestNativePartialInvalidContinuationRetainsProvisionalCall(t *testing.T) {
 				`{"candidates":[{"finishReason":"STOP"}]}`,
 			)
 			// Act.
-			stream := client.ExecuteStream(t.Context(), prompty.SimplePrompt("fixture"), prompty.StreamNative)
+			stream := client.ExecuteStream(t.Context(), partialFixtureExecution(), prompty.StreamNative)
 			for range stream.Events() {
 			}
 			// Assert: retained provisional evidence, never a completed fake {} call.
@@ -115,17 +115,9 @@ func TestNativePartialInvalidContinuationRetainsProvisionalCall(t *testing.T) {
 			require.Equal(t, prompty.StreamFailed, status.State)
 			require.Error(t, status.Err)
 			require.Equal(t, int32(1), calls.Load())
-			if bad == `{"args":{},"willContinue":true}` {
-				require.Len(t, status.Result.Content, 2)
-			} else {
-				require.Len(t, status.Result.Content, 1)
-			}
+			require.Len(t, status.Result.Content, 1)
 			require.Empty(t, status.Result.Content[0].(prompty.ToolCallPart).Args)
-			if bad == `{"args":{},"willContinue":true}` {
-				require.Len(t, status.Result.Annotations, 4)
-			} else {
-				require.Len(t, status.Result.Annotations, 2)
-			}
+			require.Len(t, status.Result.Annotations, 2)
 		})
 	}
 }
@@ -134,9 +126,9 @@ func TestNativePartialEOFRetainsIdentityAndOriginalFragment(t *testing.T) {
 	t.Parallel()
 	// Arrange: accepted partial arguments, then EOF with no finish/closure.
 	call := `{"name":"lookup","partialArgs":[{"jsonPath":"$.n","stringValue":"large-id"}],"willContinue":true}`
-	client, _ := geminiNativeFixture(t, functionEvent(call))
+	client, _ := vertexPartialFixture(t, functionEvent(call))
 	// Act.
-	stream := client.ExecuteStream(t.Context(), prompty.SimplePrompt("fixture"), prompty.StreamNative)
+	stream := client.ExecuteStream(t.Context(), partialFixtureExecution(), prompty.StreamNative)
 	for range stream.Events() {
 	}
 	// Assert: no success/materialized Args, raw value remains available for inspection.
@@ -151,7 +143,7 @@ func TestNativePartialEOFRetainsIdentityAndOriginalFragment(t *testing.T) {
 func TestNativePartialOrdinaryNumbersStayProvisionalUntilComplete(t *testing.T) {
 	t.Parallel()
 	// Arrange: pointer-valued SDK numeric fragments; no original-wire precision promise.
-	client, _ := geminiNativeFixture(
+	client, _ := vertexPartialFixture(
 		t,
 		functionEvent(`{"id":"a","name":"lookup","willContinue":true}`),
 		functionEvent(
@@ -161,7 +153,7 @@ func TestNativePartialOrdinaryNumbersStayProvisionalUntilComplete(t *testing.T) 
 		`{"candidates":[{"finishReason":"STOP"}]}`,
 	)
 	// Act.
-	stream := client.ExecuteStream(t.Context(), prompty.SimplePrompt("fixture"), prompty.StreamNative)
+	stream := client.ExecuteStream(t.Context(), partialFixtureExecution(), prompty.StreamNative)
 	provisional := 0
 	for frame, err := range stream.Events() {
 		require.NoError(t, err)
@@ -179,4 +171,27 @@ func TestNativePartialOrdinaryNumbersStayProvisionalUntilComplete(t *testing.T) 
 		`{"fraction":0.25,"one":1,"zero":0}`,
 		stream.Status().Result.Content[0].(prompty.ToolCallPart).Args,
 	)
+}
+
+func partialFixtureExecution() *prompty.PromptExecution {
+	exec := partialExecution()
+	exec.Tools = append(exec.Tools, prompty.ToolDefinition{Name: "other"})
+	return exec
+}
+
+func TestNativePartialRejectsEmptySnapshot(t *testing.T) {
+	t.Parallel()
+	const start = `{"id":"x","name":"lookup","partialArgs":[{"jsonPath":"$.n","stringValue":"one"}],"willContinue":true}`
+	const mixed = `{"id":"x","name":"lookup","args":{},"partialArgs":[{"jsonPath":"$.n","stringValue":"one"}]}`
+	for _, events := range [][]string{{functionEvent(mixed)}, {functionEvent(start), functionEvent(`{"id":"x","args":{}}`)}} {
+		// Arrange
+		events = append(events, `{"candidates":[{"finishReason":"STOP"}]}`)
+		client, calls := vertexPartialFixture(t, events...)
+		// Act
+		result, err := checkedIngressInvoke(t.Context(), client, partialFixtureExecution(), prompty.StreamNative)
+		// Assert
+		require.ErrorIs(t, err, prompty.ErrStreamProtocol)
+		require.NotEqual(t, prompty.OutcomeToolCalls, result.Outcome)
+		require.EqualValues(t, 1, calls.Load())
+	}
 }

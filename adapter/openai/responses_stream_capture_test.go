@@ -18,7 +18,7 @@ func TestResponsesCreateStreamCapturePreservesAcceptance(t *testing.T) {
 		t.Run(map[bool]string{false: "complete", true: "sink failure"}[fail], func(t *testing.T) {
 			t.Parallel()
 			// Arrange: required semantic capture observes each decoded provider event.
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				writeResponseSSEFixture(w, mixedResponseSSEFixture(true))
 			}))
 			defer server.Close()

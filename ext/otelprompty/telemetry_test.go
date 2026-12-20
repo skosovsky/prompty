@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"iter"
 	"net"
+	"net/url"
+	"os"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -44,9 +46,9 @@ func TestTracingKnownMetadataSurvivesErrorAndDefaultPrivacy(t *testing.T) {
 		FinishReason: "length",
 		Content:      []prompty.ContentPart{prompty.TextPart{Text: secret}},
 		Usage: prompty.Usage{
-			PromptTokens:              0,
+			PromptTokens:              3,
 			CompletionTokens:          12,
-			TotalTokens:               12,
+			TotalTokens:               15,
 			PromptTokensCached:        0,
 			PromptTokensCacheCreation: 3,
 			CompletionTokensReasoning: 8,
@@ -78,12 +80,12 @@ func TestTracingKnownMetadataSurvivesErrorAndDefaultPrivacy(t *testing.T) {
 	spans := exporter.GetSpans()
 	require.Len(t, spans, 1)
 	attrs := spanAttributes(spans[0])
-	require.Equal(t, "requested", attrs["gen_ai.request.model"])
-	require.Equal(t, "observed", attrs["gen_ai.response.model"])
-	require.Equal(t, "fixture", attrs["gen_ai.provider.name"])
-	require.Equal(t, int64(0), attrs["gen_ai.usage.input_tokens"])
+	require.NotContains(t, attrs, "gen_ai.request.model")
+	require.NotContains(t, attrs, "gen_ai.response.model")
+	require.NotContains(t, attrs, "gen_ai.provider.name")
+	require.Equal(t, int64(3), attrs["gen_ai.usage.input_tokens"])
 	require.Equal(t, int64(0), attrs["gen_ai.usage.cache_read.input_tokens"])
-	require.Equal(t, int64(12), attrs["prompty.usage.total_tokens"])
+	require.Equal(t, int64(15), attrs["prompty.usage.total_tokens"])
 	require.Equal(t, int64(3), attrs["gen_ai.usage.cache_write.input_tokens"])
 	require.Equal(t, int64(8), attrs["gen_ai.usage.reasoning.output_tokens"])
 	require.Equal(t, "incomplete", attrs["prompty.outcome"])
@@ -124,6 +126,8 @@ func TestTracingClassificationAndProjectionOwnership(t *testing.T) {
 		category string
 		status   codes.Code
 	}{
+		{"missing model", adapter.ErrInvalidModel, "", "preflight_rejection", codes.Error},
+		{"descriptor", adapter.ErrNoRuntimeDescriptor, "", "preflight_rejection", codes.Error},
 		{"preflight", adapter.ErrUnsupportedCapability, "", "preflight_rejection", codes.Error},
 		{"parse_unknown_content", adapter.ErrUnsupportedContentType, "", "unsupported_content", codes.Error},
 		{"unknown_role_stage", adapter.ErrUnsupportedRole, "", "unsupported_role", codes.Error},
@@ -151,6 +155,7 @@ func TestTracingClassificationAndProjectionOwnership(t *testing.T) {
 			calls := 0
 			projection := func(_ context.Context, obs Observation) []attribute.KeyValue {
 				calls++
+				require.Equal(t, test.category, obs.ErrorCategory)
 				obs.Execution.Messages[0].Content[0] = prompty.TextPart{Text: "changed"}
 				if obs.Response != nil {
 					obs.Response.Content[0] = prompty.TextPart{Text: "changed"}
@@ -167,7 +172,11 @@ func TestTracingClassificationAndProjectionOwnership(t *testing.T) {
 			// Assert.
 			span := exporter.GetSpans()[0]
 			attrs := spanAttributes(span)
-			require.Equal(t, test.category, attrs["prompty.error.category"])
+			if test.err != nil {
+				require.Equal(t, test.category, attrs["error.type"])
+			} else {
+				require.NotContains(t, attrs, "error.type")
+			}
 			require.Equal(t, test.status, span.Status.Code)
 			require.Equal(t, "explicit", attrs["host.redacted"])
 			require.Equal(t, 1, calls)
@@ -270,20 +279,28 @@ func runStreamScenario(t *testing.T, scenario string) {
 	require.NotContains(t, fmt.Sprint(spans), "SECRET")
 	switch scenario {
 	case "consumer":
-		require.Equal(t, "consumer_stop", attrs["prompty.error.category"])
+		require.Equal(t, "consumer_stop", attrs["error.type"])
 	case "close_running":
-		require.Equal(t, "closed", attrs["prompty.error.category"])
+		require.Equal(t, "closed", attrs["error.type"])
 	case "parent_cancel":
-		require.Equal(t, "cancellation", attrs["prompty.error.category"])
+		require.Equal(t, "cancellation", attrs["error.type"])
 	case "terminal":
 		require.Equal(t, int64(0), attrs["prompty.usage.total_tokens"])
-		require.Equal(t, "observed", attrs["gen_ai.response.model"])
+		require.NotContains(t, attrs, "gen_ai.response.model")
 	}
 }
 
 func TestTracingRetainedOutcomeCannotMaskObservedFailure(t *testing.T) {
 	t.Parallel()
+	parseErr := &url.Error{Op: "parse", URL: "SECRET", Err: url.EscapeError("%zz")}
+	_, _, cidrErr := net.ParseCIDR("SECRET")
+	_, fileErr := os.ReadFile(t.TempDir() + "/SECRET")
+	getErr := &url.Error{Op: "Get", URL: "SECRET", Err: errors.New("SECRET")}
 	for _, outcome := range []prompty.Outcome{prompty.OutcomeRefusal, prompty.OutcomeIncomplete} {
+		var deep error = &prompty.OutcomeError{Outcome: outcome}
+		for range 70 {
+			deep = fmt.Errorf("wrapped: %w", deep)
+		}
 		for _, test := range []struct {
 			name     string
 			err      error
@@ -291,6 +308,11 @@ func TestTracingRetainedOutcomeCannotMaskObservedFailure(t *testing.T) {
 			status   codes.Code
 		}{
 			{"transport", &net.DNSError{Err: "SECRET", Name: "SECRET", IsTimeout: true}, "transport_failure", codes.Error},
+			{"local_url", parseErr, operationFailure, codes.Error},
+			{"local_file", fileErr, operationFailure, codes.Error},
+			{"local_cidr", cidrErr, operationFailure, codes.Error},
+			{"joined_url", errors.Join(parseErr, fmt.Errorf("wrapped: %w", getErr)), "transport_failure", codes.Error},
+			{"joined_dial", errors.Join(parseErr, &net.OpError{Op: "dial", Err: errors.New("SECRET")}), "transport_failure", codes.Error},
 			{"protocol", fmt.Errorf("%w: SECRET", prompty.ErrStreamProtocol), "protocol_failure", codes.Error},
 			{"unknown", errors.New("SECRET"), "operation_failure", codes.Error},
 			{"outcome", &prompty.OutcomeError{Outcome: outcome}, "provider_" + string(outcome), codes.Unset},
@@ -298,6 +320,8 @@ func TestTracingRetainedOutcomeCannotMaskObservedFailure(t *testing.T) {
 			{"joined_unknown", errors.Join(&prompty.OutcomeError{Outcome: outcome}, errors.New("SECRET-independent")), "operation_failure", codes.Error},
 			{"joined_usage", errors.Join(&prompty.OutcomeError{Outcome: outcome}, prompty.ErrUsage), "operation_failure", codes.Error},
 			{"nested_wrapped_unknown", fmt.Errorf("SECRET: %w", errors.Join(fmt.Errorf("SECRET: %w", &prompty.OutcomeError{Outcome: outcome}), errors.Join(errors.New("SECRET-independent"), &prompty.OutcomeError{Outcome: outcome}))), "operation_failure", codes.Error},
+			{"deep_outcome", deep, "provider_" + string(outcome), codes.Unset},
+			{"deep_mixed", errors.Join(deep, errors.New("SECRET")), operationFailure, codes.Error},
 			{"pure_join", errors.Join(fmt.Errorf("SECRET: %w", &prompty.OutcomeError{Outcome: outcome}), errors.Join(&prompty.OutcomeError{Outcome: outcome}, fmt.Errorf("SECRET: %w", &prompty.OutcomeError{Outcome: outcome}))), "provider_" + string(outcome), codes.Unset},
 			{"wrapped_outcome", fmt.Errorf("SECRET: %w", &prompty.OutcomeError{Outcome: outcome}), "provider_" + string(outcome), codes.Unset},
 			{"mismatched_outcome", &prompty.OutcomeError{Outcome: prompty.OutcomeCompleted}, "operation_failure", codes.Error},
@@ -342,7 +366,7 @@ func TestTracingRetainedOutcomeCannotMaskObservedFailure(t *testing.T) {
 				spans := exporter.GetSpans()
 				require.Len(t, spans, 1)
 				attrs := spanAttributes(spans[0])
-				require.Equal(t, test.category, attrs["prompty.error.category"])
+				require.NotContains(t, attrs, "prompty.error.category")
 				if test.err != nil {
 					require.Equal(t, test.category, attrs["error.type"])
 				} else {
@@ -350,8 +374,8 @@ func TestTracingRetainedOutcomeCannotMaskObservedFailure(t *testing.T) {
 				}
 				require.Equal(t, test.status, spans[0].Status.Code)
 				require.Equal(t, string(outcome), attrs["prompty.outcome"])
-				require.Equal(t, "observed", attrs["gen_ai.response.model"])
-				require.Equal(t, []string{"known"}, attrs["gen_ai.response.finish_reasons"])
+				require.NotContains(t, attrs, "gen_ai.response.model")
+				require.NotContains(t, attrs, "gen_ai.response.finish_reasons")
 				require.Equal(t, int64(0), attrs["gen_ai.usage.input_tokens"])
 				require.Equal(t, int64(0), attrs["gen_ai.usage.output_tokens"])
 				require.Equal(t, int64(0), attrs["prompty.usage.total_tokens"])

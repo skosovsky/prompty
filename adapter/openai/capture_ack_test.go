@@ -9,8 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
+	"github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
 	"github.com/stretchr/testify/require"
 
 	"github.com/skosovsky/prompty"
@@ -49,7 +49,7 @@ func checkedDurableAckConformance(t *testing.T, mode prompty.StreamMode, scenari
 	t.Helper()
 	// Arrange: actual SDK transport, configured retries cannot replay an ack failure.
 	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		calls.Add(1)
 		if mode == prompty.StreamNative {
 			w.Header().Set("Content-Type", "text/event-stream")
@@ -64,7 +64,12 @@ func checkedDurableAckConformance(t *testing.T, mode prompty.StreamMode, scenari
 		}
 	}))
 	defer server.Close()
-	sdk := openai.NewClient(option.WithBaseURL(server.URL), option.WithAPIKey("fixture"), option.WithMaxRetries(3))
+	sdk := openai.NewClient(
+		option.WithHTTPClient(server.Client()),
+		option.WithBaseURL(server.URL),
+		option.WithAPIKey("fixture"),
+		option.WithMaxRetries(3),
+	)
 	profile := prompty.CapabilityProfile{
 		Identity:   prompty.ProfileIdentity{Provider: "openai", Endpoint: server.URL, Model: "fixture"},
 		Provenance: "local SDK durable acknowledgement fixture",

@@ -9,8 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/anthropics/anthropic-sdk-go"
-	"github.com/anthropics/anthropic-sdk-go/option"
+	"github.com/anthropics/anthropic-sdk-go/v2"
+	"github.com/anthropics/anthropic-sdk-go/v2/option"
 	"github.com/stretchr/testify/require"
 
 	"github.com/skosovsky/prompty"
@@ -68,7 +68,16 @@ func TestPausedThinkingWireAndExplicitSDKContinuation(t *testing.T) {
 	require.NoError(t, json.Unmarshal(<-requests, &request))
 	require.Equal(t, "assistant", request.Messages[1].Role)
 	require.Contains(t, string(request.Messages[1].Content[1]), `"signature":"opaque-signature=="`)
+	require.Contains(t, string(request.Messages[1].Content[2]), `"future":true`)
+	require.Contains(t, string(request.Messages[1].Content[2]), `"char_location"`)
 	require.Contains(t, string(request.Messages[1].Content[3]), `"data":"opaque-redacted=="`)
+	// Removing a signed block and its matching sidecar must still fail before HTTP.
+	message.Content = message.Content[:3]
+	message.ProviderState = message.ProviderState[:1]
+	exec.Messages[1] = message
+	_, err = client.Execute(t.Context(), exec)
+	require.Error(t, err)
+	require.EqualValues(t, 2, calls.Load())
 }
 
 func TestNativePausedThinkingRemainsResumable(t *testing.T) {

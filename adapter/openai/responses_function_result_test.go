@@ -18,7 +18,7 @@ func TestResponsesFunctionResultsSDKOrderedMedia(t *testing.T) {
 	t.Parallel()
 	// Arrange: actual remote call, then host-supplied heterogeneous content.
 	requests := make(chan []byte, 2)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		requests <- body
 		if strings.Contains(string(body), "function_call_output") {
@@ -81,7 +81,7 @@ func TestResponsesFunctionResultsUnsupportedBeforeIO(t *testing.T) {
 	t.Parallel()
 	// Arrange: known call reference and an allowed image/PDF profile.
 	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		calls.Add(1)
 		writeResponseFixture(w, "completed", "unexpected")
 	}))

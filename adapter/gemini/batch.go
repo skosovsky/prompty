@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	"google.golang.org/genai"
 
@@ -72,7 +73,7 @@ func (b *Batches) prepareItem(
 	if err := adapter.ValidateExecution(exec); err != nil {
 		return nil, nil, err
 	}
-	if strings.TrimSpace(b.account) == "" {
+	if !utf8.ValidString(b.account) || strings.TrimSpace(b.account) == "" {
 		return nil, nil, prompty.ErrBatchScope
 	}
 	if b.base.client == nil {
@@ -140,7 +141,7 @@ func (b *Batches) Submit(ctx context.Context, input prompty.BatchSubmitRequest) 
 		if err != nil {
 			return nil, err
 		}
-		if len(handle.Items) > 0 && prepared.Diagnostics.Profile.Model != handle.Items[0].Identity.Model {
+		if len(handle.Items) > 0 && prepared.Diagnostics.Profile != handle.Items[0].Identity {
 			return nil, prompty.ErrBatchScope
 		}
 		if item.OriginalID == "" {

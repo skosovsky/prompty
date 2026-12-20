@@ -21,7 +21,7 @@ func TestResponsesCaptureStageFailuresRetainKnownAcceptance(t *testing.T) {
 			t.Parallel()
 			// Arrange: required capture can fail on either side of dispatch.
 			var calls atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				calls.Add(1)
 				writeResponseFixture(w, "completed", "answer")
 			}))
@@ -72,7 +72,7 @@ func TestResponsesCaptureOriginalSourceAndDefaultRedaction(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			// Arrange: unknown source extension must not disappear before capture.
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = io.WriteString(
 					w,
@@ -126,7 +126,7 @@ func TestResponsesCaptureOriginalSourceAndDefaultRedaction(t *testing.T) {
 func TestResponsesCaptureUnavailableSourceIsMetadataOnly(t *testing.T) {
 	t.Parallel()
 	// Arrange: accepted truncated JSON is not a complete semantic document.
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"id":"resp_fixture"`)
 	}))
 	defer server.Close()

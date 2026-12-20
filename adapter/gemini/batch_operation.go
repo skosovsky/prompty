@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strings"
 
 	"google.golang.org/genai"
 
@@ -15,7 +14,7 @@ import (
 // These native operation paths are shared by the forthcoming batch manager.
 // They do not advertise a completed BatchManager before submit/results exist.
 //
-//nolint:cyclop,funlen,gocognit,gocyclo // Ordered provider protocol checks preserve capture, partial-result and terminal-state semantics.
+//nolint:cyclop,funlen,gocognit // Ordered provider protocol checks preserve capture, partial-result and terminal-state semantics.
 func (a *Adapter) batchOperation(
 	ctx context.Context,
 	account string,
@@ -27,8 +26,9 @@ func (a *Adapter) batchOperation(
 	if err := prompty.ValidateBatchHandle(handle); err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(account) == "" || handle.AccountBinding != account || handle.Provider != wireGemini ||
-		handle.Endpoint != a.RuntimeDescriptor().Endpoint || !batchResourceName.MatchString(handle.ProviderID) {
+	if handle.AccountBinding != account || handle.Provider != wireGemini ||
+		handle.Endpoint != a.RuntimeDescriptor().Endpoint ||
+		!batchResourceName.MatchString(handle.ProviderID) {
 		return nil, prompty.ErrBatchScope
 	}
 	if err := validateBatchResources(handle.Resources); err != nil {
@@ -65,7 +65,7 @@ func (a *Adapter) batchOperation(
 		if err != nil {
 			return result, err
 		}
-		if report.Profile != item.Identity || item.Identity.Model != handle.Items[0].Identity.Model {
+		if report.Profile != item.Identity || item.Identity != handle.Items[0].Identity {
 			return result, prompty.ErrBatchScope
 		}
 		result.Diagnostics = append(result.Diagnostics, report)

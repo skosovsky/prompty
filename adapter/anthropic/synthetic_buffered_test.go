@@ -8,8 +8,8 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/anthropics/anthropic-sdk-go"
-	"github.com/anthropics/anthropic-sdk-go/option"
+	"github.com/anthropics/anthropic-sdk-go/v2"
+	"github.com/anthropics/anthropic-sdk-go/v2/option"
 	"github.com/stretchr/testify/require"
 
 	"github.com/skosovsky/prompty"
@@ -26,7 +26,8 @@ func TestSyntheticBufferedOriginalSchema(t *testing.T) {
 			if !valid {
 				args = `{"kind":"ok"}`
 			}
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				checkMessagesVersion(t, r)
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = fmt.Fprintf(w, `{"id":"fixture","type":"message","role":"assistant","model":"fixture",`+
 					`"content":[%s],"stop_reason":"tool_use","usage":{"output_tokens":0}}`, syntheticTool(args))
@@ -71,7 +72,7 @@ func TestNativeTranslatorRejectsSyntheticSelection(t *testing.T) {
 	// Arrange: raw translation cannot silently ignore output selection.
 	exec := syntheticExecution()
 	// Act.
-	_, err := New().Translate(exec)
+	_, err := New(WithModel("fixture")).Translate(exec)
 	// Assert.
 	require.ErrorIs(t, err, adapter.ErrStructuredOutputNotSupported)
 	_, err = NewSyntheticOutput().Translate(nil)

@@ -7,10 +7,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/openai/openai-go/v3/responses"
+	"github.com/openai/openai-go/v4/responses"
 
 	"github.com/skosovsky/prompty"
-	"github.com/skosovsky/prompty/adapter"
 )
 
 const responsesReasoningCodec = "openai.responses.reasoning.json"
@@ -29,20 +28,19 @@ func decodeResponseReasoning(source []byte) (responses.ResponseReasoningItem, st
 		json.Unmarshal(fields[wireType], &kind) != nil || kind != wireReasoning {
 		return item, "", prompty.ErrProviderState
 	}
-	var summaries []struct {
-		Type string  `json:"type"`
-		Text *string `json:"text"`
-	}
+	var summaries []map[string]json.RawMessage
 	if summary := fields["summary"]; len(summary) == 0 || bytes.Equal(bytes.TrimSpace(summary), []byte("null")) ||
 		json.Unmarshal(summary, &summaries) != nil {
 		return item, "", prompty.ErrProviderState
 	}
 	texts := make([]string, 0, len(summaries))
 	for _, summary := range summaries {
-		if summary.Type != wireSummaryText || summary.Text == nil {
+		var summaryType, text string
+		if json.Unmarshal(summary[wireType], &summaryType) != nil || summaryType != wireSummaryText ||
+			!responseSSEString(summary[wireText]) || json.Unmarshal(summary[wireText], &text) != nil {
 			return item, "", prompty.ErrProviderState
 		}
-		texts = append(texts, *summary.Text)
+		texts = append(texts, text)
 	}
 	if status, present := fields["status"]; present {
 		var value string
@@ -100,110 +98,56 @@ func responseRequiresOutputState(exec *prompty.PromptExecution) bool {
 	return false
 }
 
-//nolint:cyclop,funlen,gocognit,gocyclo // Ordered provider protocol checks preserve capture, partial-result and terminal-state semantics.
 func responseMessageInput(
 	message prompty.ChatMessage,
 	profile prompty.ProfileIdentity,
+	account string,
 ) ([]responses.ResponseInputItemUnionParam, error) {
 	if err := prompty.ValidateContinuation([]prompty.ChatMessage{message}, profile, time.Now()); err != nil {
 		return nil, err
 	}
-	if len(message.MessageAnnotations) != 0 {
-		return responseHostedHistoryInput(message, profile)
+	if message.Role == prompty.RoleAssistant {
+		return responseHistoryInput(message, profile, account)
 	}
-	if len(message.ProviderState) == 0 {
-		content, err := responseInputParts(message)
-		if err != nil {
-			return nil, err
-		}
-		return []responses.ResponseInputItemUnionParam{responseTextInput(message.Role, content)}, nil
-	}
-	if message.Role != prompty.RoleAssistant || message.CachePolicy != nil || len(message.Annotations) != 0 ||
-		len(message.MessageAnnotations) != 0 || len(message.Metadata) != 0 {
-		return nil, adapter.ErrUnsupportedCapability
-	}
-	states := make(map[int]prompty.PartState)
-	for _, state := range message.ProviderState {
-		if !state.Envelope.Required ||
-			(state.Envelope.Codec != responsesReasoningCodec && state.Envelope.Codec != responsesFunctionCodec) {
-			return nil, prompty.ErrProviderState
-		}
-		states[state.PartIndex] = state
-	}
-	var out []responses.ResponseInputItemUnionParam
-	seen := make(map[string]bool)
-	var textParts []prompty.ContentPart
-	flush := func() error {
-		if len(textParts) == 0 {
-			return nil
-		}
-		content, err := responseInputParts(
-			prompty.ChatMessage{
-				ProviderState:           nil,
-				Annotations:             nil,
-				MessageAnnotations:      nil,
-				ContinuationUnavailable: false,
-				CachePolicy:             nil,
-				Provenance:              nil,
-				Metadata:                nil,
-				LayerKind:               "",
-				Role:                    message.Role,
-				Content:                 textParts,
-			},
-		)
-		if err != nil {
-			return err
-		}
-		out = append(out, responseTextInput(message.Role, content))
-		textParts = nil
-		return nil
-	}
-	for index, part := range message.Content {
-		state, present := states[index]
-		if !present {
-			textParts = append(textParts, part)
-			continue
-		}
-		if err := flush(); err != nil {
-			return nil, err
-		}
-		if state.Envelope.Codec == responsesFunctionCodec {
-			item, err := responseFunctionInput(state, part)
-			if err != nil {
-				return nil, err
-			}
-			out = append(out, item)
-			continue
-		}
-		var canonical prompty.ReasoningPart
-		switch value := part.(type) {
-		case prompty.ReasoningPart:
-			canonical = value
-		case *prompty.ReasoningPart:
-			if value == nil {
-				return nil, prompty.ErrProviderState
-			}
-			canonical = *value
-		default:
-			return nil, prompty.ErrProviderState
-		}
-		item, summary, err := decodeResponseReasoning(state.Envelope.Payload)
-		if err != nil || canonical.Text != summary || canonical.CachePolicy != nil || item.EncryptedContent == "" ||
-			(item.Status != "" && item.Status != wireCompleted) || seen[item.ID] {
-			return nil, prompty.ErrProviderState
-		}
-		seen[item.ID] = true
-		params := item.ToParam()
-		out = append(
-			out,
-			//nolint:exhaustruct_v5 // SDK DTO: optional fields and unselected union arms stay zero.
-			responses.ResponseInputItemUnionParam{OfReasoning: &params},
-		)
-	}
-	if err := flush(); err != nil {
+	content, err := responseInputParts(message)
+	if err != nil {
 		return nil, err
 	}
-	return out, nil
+	return []responses.ResponseInputItemUnionParam{responseTextInput(message.Role, content)}, nil
+}
+
+func privateResponseInput(
+	state prompty.PartState,
+	part prompty.ContentPart,
+) (responses.ResponseInputItemUnionParam, error) {
+	var zero responses.ResponseInputItemUnionParam
+	switch state.Envelope.Codec {
+	case responsesFunctionCodec:
+		return responseFunctionInput(state, part)
+	case responsesReasoningCodec:
+	default:
+		return zero, prompty.ErrProviderState
+	}
+	var canonical prompty.ReasoningPart
+	switch value := part.(type) {
+	case prompty.ReasoningPart:
+		canonical = value
+	case *prompty.ReasoningPart:
+		if value == nil {
+			return zero, prompty.ErrProviderState
+		}
+		canonical = *value
+	default:
+		return zero, prompty.ErrProviderState
+	}
+	item, summary, err := decodeResponseReasoning(state.Envelope.Payload)
+	if err != nil || canonical.Text != summary || canonical.CachePolicy != nil || item.EncryptedContent == "" ||
+		(item.Status != "" && item.Status != wireCompleted) {
+		return zero, prompty.ErrProviderState
+	}
+	params := item.ToParam()
+	zero.OfReasoning = &params
+	return zero, nil
 }
 
 func responseTextInput(

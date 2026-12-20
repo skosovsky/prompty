@@ -51,7 +51,12 @@ type VariableError struct {
 	Err      error
 }
 
-// ValidationError is returned when model output is invalid JSON or violates semantic validation.
+// ValidationError wraps a structured output rejection. Synchronous helpers use
+// it for output shape, schema constraints, typed decoding and domain validation.
+// A malformed JSON document fails original schema validation with
+// [ErrSchemaJSONDecode] and supplies no correction feedback.
+// A streamed item's domain validation can return ValidationError without
+// a RawAssistantMessage. Check [StructuredSteps.Ready] before another attempt.
 type ValidationError struct {
 	RawAssistantMessage *ChatMessage
 	FeedbackPrompt      string

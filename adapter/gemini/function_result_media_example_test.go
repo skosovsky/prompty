@@ -33,10 +33,11 @@ func ExampleAdapter_multimodalResult() {
 		panic(err)
 	}
 	profile := prompty.CapabilityProfile{
-		Identity:     prompty.ProfileIdentity{Provider: "gemini", Endpoint: server.URL, Model: "fixture"},
-		Provenance:   "offline SDK fixture; verify your own endpoint/model",
-		Capabilities: map[string]prompty.CapabilitySupport{CapabilityFunctionResultMedia: prompty.CapabilitySupported},
-		InputMIME:    []string{"image/png"},
+		Identity:   prompty.ProfileIdentity{Provider: "gemini", Endpoint: server.URL, Model: "fixture"},
+		Provenance: "offline SDK fixture; verify your own endpoint/model",
+		Capabilities: map[string]prompty.CapabilitySupport{prompty.CapabilityTools: prompty.CapabilitySupported,
+			CapabilityFunctionResultMedia: prompty.CapabilitySupported},
+		InputMIME: []string{"image/png"},
 	}
 	client := adapter.NewClient(New(WithClient(sdk), WithModel("fixture"), WithProfiles(server.URL, profile)))
 	execution := prompty.SimplePrompt("inspect result")
@@ -52,11 +53,11 @@ func ExampleAdapter_multimodalResult() {
 			}},
 		}},
 	)
-	response, err := client.Execute(context.Background(), execution)
+	text, err := prompty.ExecuteAsText(context.Background(), client, execution)
 	if err != nil {
-		panic(err)
+		return
 	}
-	fmt.Println(response.Content[0].(prompty.TextPart).Text)
+	fmt.Println(text)
 	result := execution.Messages[2].Content[0].(prompty.ToolResultPart)
 	result.Content[1] = prompty.MediaPart{MediaType: "image", MIMEType: "image/gif", Data: []byte("unsupported")}
 	execution.Messages[2].Content[0] = result

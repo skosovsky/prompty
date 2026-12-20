@@ -10,8 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	sdk "github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
+	sdk "github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
 	"github.com/stretchr/testify/require"
 
 	"github.com/skosovsky/prompty"
@@ -20,12 +20,12 @@ import (
 
 func TestChatModelSourceActualSDK(t *testing.T) {
 	t.Parallel()
-	for _, field := range []string{`42`, `true`, `null`, `{}`, `[]`, `"observed","model":"observed"`, `"observed"`} {
+	for _, field := range []string{`"a\ud800"`, `42`, `true`, `null`, `{}`, `[]`, `"observed","model":"observed"`, `"observed"`} {
 		t.Run(field, func(t *testing.T) {
 			t.Parallel()
 			// Arrange: otherwise valid completion with a coercible or ambiguous model.
 			var calls atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				calls.Add(1)
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = fmt.Fprintf(
@@ -35,7 +35,11 @@ func TestChatModelSourceActualSDK(t *testing.T) {
 				)
 			}))
 			defer server.Close()
-			client := sdk.NewClient(option.WithBaseURL(server.URL), option.WithAPIKey("fixture"))
+			client := sdk.NewClient(
+				option.WithHTTPClient(server.Client()),
+				option.WithBaseURL(server.URL),
+				option.WithAPIKey("fixture"),
+			)
 			profile := prompty.CapabilityProfile{
 				Identity:   prompty.ProfileIdentity{Provider: "openai", Endpoint: server.URL, Model: "fixture"},
 				Provenance: "local adversarial fixture; allow state admission to test the unavailable flag",
@@ -74,11 +78,11 @@ func TestChatModelSourceActualSDK(t *testing.T) {
 
 func TestChatStreamModelSourceActualSDK(t *testing.T) {
 	t.Parallel()
-	for _, field := range []string{`42`, `true`, `null`, `{}`, `[]`, `"observed","model":"observed"`} {
+	for _, field := range []string{`"a\ud800"`, `42`, `true`, `null`, `{}`, `[]`, `"observed","model":"observed"`} {
 		t.Run(field, func(t *testing.T) {
 			t.Parallel()
 			// Arrange: verified prefix followed by a malformed model on a finish frame.
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Content-Type", "text/event-stream")
 				_, _ = fmt.Fprint(
 					w,
@@ -91,7 +95,11 @@ func TestChatStreamModelSourceActualSDK(t *testing.T) {
 				)
 			}))
 			defer server.Close()
-			client := sdk.NewClient(option.WithBaseURL(server.URL), option.WithAPIKey("fixture"))
+			client := sdk.NewClient(
+				option.WithHTTPClient(server.Client()),
+				option.WithBaseURL(server.URL),
+				option.WithAPIKey("fixture"),
+			)
 			profile := prompty.CapabilityProfile{
 				Identity:   prompty.ProfileIdentity{Provider: "openai", Endpoint: server.URL, Model: "fixture"},
 				Provenance: "local adversarial SSE fixture",
@@ -123,12 +131,12 @@ func TestChatStreamModelSourceActualSDK(t *testing.T) {
 
 func TestResponsesModelSourceActualSDK(t *testing.T) {
 	t.Parallel()
-	for _, field := range []string{`42`, `true`, `null`, `{}`, `[]`, `"42"`, `"42","model":"42"`} {
+	for _, field := range []string{`"a\ud800"`, `42`, `true`, `null`, `{}`, `[]`, `"42"`, `"42","model":"42"`} {
 		t.Run(field, func(t *testing.T) {
 			t.Parallel()
 			// Arrange: requested model "42" cannot authenticate a numeric source 42.
 			var calls atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				calls.Add(1)
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = fmt.Fprintf(
@@ -156,10 +164,19 @@ func TestResponsesModelSourceActualSDK(t *testing.T) {
 				require.Equal(t, "42", result.Response.Model)
 				require.False(t, result.Response.ContinuationUnavailable)
 				_, err = adp.Create(t.Context(), prompty.RemoteResponseRequest{
-					Execution: modelSourceHistory(t, result.Response), Store: &store, Previous: result.Handle,
+					Execution: modelSourceHistory(t, result.Response), Store: &store,
 				})
 				require.NoError(t, err)
-				require.Equal(t, int32(2), calls.Load())
+				_, err = adp.Create(
+					t.Context(),
+					prompty.RemoteResponseRequest{
+						Execution: prompty.SimplePrompt("continue"),
+						Store:     &store,
+						Previous:  result.Handle,
+					},
+				)
+				require.NoError(t, err)
+				require.Equal(t, int32(3), calls.Load())
 				return
 			}
 			require.ErrorIs(t, err, adapter.ErrInvalidResponse)
@@ -173,7 +190,20 @@ func TestResponsesModelSourceActualSDK(t *testing.T) {
 			require.Equal(t, prompty.OutcomeIncomplete, result.Response.Outcome)
 			require.Equal(t, []prompty.ContentPart{prompty.TextPart{Text: "known"}}, result.Response.Content)
 			require.True(t, result.Response.ContinuationUnavailable)
-			require.Equal(t, prompty.RemoteResponseCompleted, result.Handle.Status)
+			require.Equal(t, prompty.RemoteResponseUnknown, result.Handle.Status)
+			wire, encodeErr := prompty.EncodeRemoteResponseHandle(*result.Handle)
+			require.NoError(t, encodeErr)
+			restored, decodeErr := prompty.DecodeRemoteResponseHandle(wire)
+			require.NoError(t, decodeErr)
+			_, nextErr := adp.Create(
+				t.Context(),
+				prompty.RemoteResponseRequest{
+					Execution: prompty.SimplePrompt("fixture"),
+					Store:     &store,
+					Previous:  &restored,
+				},
+			)
+			require.ErrorIs(t, nextErr, prompty.ErrRemoteResponseUnavailable)
 			for _, previous := range []*prompty.RemoteResponseHandle{nil, result.Handle} {
 				_, err = adp.Create(t.Context(), prompty.RemoteResponseRequest{
 					Execution: modelSourceHistory(t, result.Response), Store: &store, Previous: previous,
@@ -203,7 +233,7 @@ func TestBatchMalformedModelHistoryUnavailable(t *testing.T) {
 	t.Parallel()
 	// Arrange: numeric model passes the SDK's string comparison with profile "42".
 	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		calls.Add(1)
 		switch request.URL.Path {
 		case "/v1/files":
@@ -213,7 +243,10 @@ func TestBatchMalformedModelHistoryUnavailable(t *testing.T) {
 		case "/v1/files/file-output/content":
 			_, _ = fmt.Fprintln(w, strings.Replace(batchSuccessLine, `"model":"fixture"`, `"model":42`, 1))
 		default:
-			writeBatchFixture(w, "completed")
+			source := httptest.NewRecorder()
+			writeBatchFixture(source, "completed")
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprint(w, strings.Replace(source.Body.String(), `"model":"fixture"`, `"model":"42"`, 1))
 		}
 	}))
 	defer server.Close()
@@ -274,4 +307,54 @@ func TestChatTypedModelWithoutSource(t *testing.T) {
 	// Assert.
 	require.NoError(t, err)
 	require.Equal(t, "42", response.Model)
+}
+
+func TestResourceIdentityMustBeUniqueAndTyped(t *testing.T) {
+	t.Parallel()
+	for _, field := range []string{"id", "input_file_id", "output_file_id", "error_file_id"} {
+		for _, value := range []string{"42", `"42","%s":"42"`, `"42","%s":"other"`} {
+			source := `{"` + field + `":` + strings.ReplaceAll(value, "%s", field) + "}"
+			valid := validBatchPathID(source, field, "42")
+			require.False(t, valid)
+		}
+		require.True(t, validBatchPathID(`{"`+field+`":"42"}`, field, "42"))
+	}
+}
+
+func TestUnverifiedResourceCannotAuthorizeFollowUp(t *testing.T) {
+	t.Parallel()
+	for _, streaming := range []bool{false, true} {
+		var calls atomic.Int32
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			calls.Add(1)
+			if streaming {
+				writeResponseSSEFixture(
+					w,
+					[]string{
+						`{"type":"response.created","response":{"id":"resp_fixture","model":"fixture","status":"completed","output":[]}}`,
+					},
+				)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprint(w, `{"id":"resp_A","id":"resp_B","model":"fixture","status":"completed","output":[]}`)
+		}))
+		t.Cleanup(server.Close)
+		api := responseFixtureAdapter(server)
+		api.base.profiles[0].Capabilities[prompty.CapabilityNativeStream] = prompty.CapabilitySupported
+		request := prompty.RemoteResponseRequest{Execution: prompty.SimplePrompt("fixture"), Store: new(true)}
+
+		if streaming {
+			stream := api.CreateStream(t.Context(), request)
+			for range stream.Events() {
+			}
+			require.ErrorIs(t, stream.Status().Err, prompty.ErrStreamProtocol)
+			require.Nil(t, stream.RemoteResult().Handle)
+		} else {
+			result, err := api.Create(t.Context(), request)
+			require.Error(t, err)
+			require.Nil(t, result.Handle)
+		}
+		require.Equal(t, int32(1), calls.Load())
+	}
 }

@@ -16,13 +16,14 @@ const defaultResponsePayloadLimit = 4 << 20
 
 // SDK representation capture; never original body observation.
 type responseSource struct {
-	data     bytes.Buffer
-	limit    int
-	overflow bool
-	complete bool
-	status   int
-	job      *genai.BatchJob
-	cache    *genai.CachedContent
+	data        bytes.Buffer
+	limit       int
+	overflow    bool
+	complete    bool
+	status      int
+	inlineSizes []int
+	job         *genai.BatchJob
+	cache       *genai.CachedContent
 }
 
 func (a *Adapter) executeObservedResponse(
@@ -36,9 +37,30 @@ func (a *Adapter) executeObservedResponse(
 		return nil, prompty.ErrProviderState
 	}
 	copied := copyNativeRequest(request)
+	if err := a.authorizeGeneration(ctx, copied); err != nil {
+		return nil, err
+	}
 	response, err := a.client.Models.GenerateContent(ctx, copied.Model, copied.Contents, copied.Config)
-	if err != nil {
-		return response, safeObservedResponseError(ctx, err)
+	if err != nil || ctx.Err() != nil {
+		failure := safeObservedResponseError(ctx, err)
+		if response != nil && a.exchange != nil {
+			a.exchange.sdkFailure = failure
+			meter := new(genai.GenerateContentResponse)
+			meter.UsageMetadata = response.UsageMetadata
+			return meter, nil
+		}
+		if a.prefix() != nil {
+			// There is no provider DTO. Carry the sanitized error to the checked
+			// parser so both synchronous and buffered closeout retain the prefix.
+			a.exchange.sdkFailure = failure
+			return nil, nil //nolint:nilnil // The checked parser consumes sdkFailure with an absent DTO.
+		}
+		return nil, failure
+	}
+	if !a.takeToken(response) {
+		// Preserve metering through checked parsing without exposing an oversized DTO.
+		response.Candidates = nil
+		response.PromptFeedback = nil
 	}
 	return response, nil
 }

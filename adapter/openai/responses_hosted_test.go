@@ -37,7 +37,7 @@ func TestResponsesHostedActualSDKWireAndExplicitContinuation(t *testing.T) {
 	t.Parallel()
 	// Arrange.
 	requests := make(chan string, 3)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		body, _ := io.ReadAll(request.Body)
 		requests <- request.Method + " " + request.URL.String() + " " + string(body)
 		w.Header().Set("Content-Type", "application/json")
@@ -124,7 +124,7 @@ func TestResponsesHostedInvalidSettingsBeforeIO(t *testing.T) {
 			t.Parallel()
 			// Arrange.
 			var calls atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				calls.Add(1)
 				writeResponseFixture(w, "completed", "unexpected")
 			}))
@@ -187,7 +187,7 @@ func TestResponsesHostedCapabilitiesFailBeforeIO(t *testing.T) {
 			t.Parallel()
 			// Arrange.
 			var calls atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				calls.Add(1)
 				writeResponseFixture(w, "completed", "unexpected")
 			}))
@@ -217,7 +217,9 @@ func TestHostedMalformedItemsDoNotBecomeSuccessfulResponse(t *testing.T) {
 				replacement,
 				1,
 			)
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			var hits atomic.Int32
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				hits.Add(1)
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = io.WriteString(w, raw)
 			}))
@@ -230,11 +232,22 @@ func TestHostedMalformedItemsDoNotBecomeSuccessfulResponse(t *testing.T) {
 						{
 							Kind:     HostedFileSearch,
 							Settings: []byte(`{"vector_store_ids":["vs_fixture"]}`),
-						}}), Store: new(false),
+						}}), Store: new(true),
 			})
 			// Assert.
 			require.ErrorIs(t, err, prompty.ErrRemoteResponse)
-			require.Equal(t, prompty.RemoteResponseCompleted, result.Handle.Status)
+			require.Equal(t, "resp_fixture", result.Handle.ProviderID)
+			require.Equal(t, prompty.RemoteResponseUnknown, result.Handle.Status)
+			_, nextErr := adp.Create(
+				t.Context(),
+				prompty.RemoteResponseRequest{
+					Previous:  result.Handle,
+					Execution: prompty.SimplePrompt("next"),
+					Store:     new(true),
+				},
+			)
+			require.Error(t, nextErr)
+			require.EqualValues(t, 1, hits.Load())
 			require.Equal(t, prompty.OutcomeIncomplete, result.Response.Outcome)
 			require.Equal(t, 12, result.Response.Usage.TotalTokens)
 			require.Len(t, result.Response.Content, 1)

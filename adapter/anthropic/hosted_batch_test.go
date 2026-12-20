@@ -21,6 +21,7 @@ func TestHostedBatchActualSDKPauseAndBinding(t *testing.T) {
 	var calls atomic.Int32
 	requests := make(chan []byte, 4)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		checkMessagesVersion(t, r)
 		calls.Add(1)
 		body, _ := io.ReadAll(r.Body)
 		requests <- body
@@ -115,4 +116,68 @@ func TestHostedBatchForbiddenCombinationZeroIO(t *testing.T) {
 	// Assert.
 	require.Error(t, err)
 	require.Zero(t, calls.Load())
+}
+
+func TestMixedBatchProfilesAndSchemas(t *testing.T) {
+	t.Parallel()
+	// Arrange. Both documents have the same value. Only the second profile accepts it.
+	var calls atomic.Int32
+	requests := make(chan []byte, 2)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		checkMessagesVersion(t, r)
+		calls.Add(1)
+		if strings.HasSuffix(r.URL.Path, "/results") {
+			line := strings.Replace(batchSuccessLine, `"text":"answer"`, `"text":"{\"value\":\"b\"}"`, 1)
+			_, _ = fmt.Fprintln(w, strings.NewReplacer(`"one"`, `"two"`, `"fixture"`, `"second"`).Replace(line))
+			_, _ = fmt.Fprintln(w, line)
+			return
+		}
+		data, _ := io.ReadAll(r.Body)
+		requests <- data
+		writeBatchFixture(w, "ended")
+	}))
+	defer srv.Close()
+	manager, input := batchFixtureManager(srv), batchFixtureInput()
+	input.Items = input.Items[:2]
+	other := prompty.CloneCapabilityProfile(manager.base.profiles[0])
+	other.Identity.Model, other.Identity.ModelFamily = "second", "second-family"
+	manager.base.profiles = append(manager.base.profiles, other)
+	for i, option := range []string{"a", "b"} {
+		exec := input.Items[i].Execution
+		exec.ModelOptions = new(prompty.ModelOptions)
+		exec.ModelOptions.Model = manager.base.profiles[i].Identity.Model
+		exec.ResponseFormat = new(prompty.SchemaDefinition)
+		exec.ResponseFormat.Name = "extract"
+		exec.ResponseFormat.Schema = prompty.JSONDocument(
+			fmt.Sprintf(
+				`{"type":"object","properties":{"value":{"type":"string","enum":[%q]}},"required":["value"],"additionalProperties":false}`,
+				option,
+			),
+		)
+	}
+	// Act
+	manager.base.profiles[1].Capabilities[prompty.CapabilityBatchSubmit] = prompty.CapabilityUnsupported
+	_, err := manager.Submit(t.Context(), input)
+	require.Error(t, err)
+	require.Zero(t, calls.Load())
+	manager.base.profiles[1].Capabilities[prompty.CapabilityBatchSubmit] = prompty.CapabilitySupported
+	job, err := manager.Submit(t.Context(), input)
+	require.NoError(t, err)
+	results, err := manager.Results(t.Context(), *job.Handle, batchFixtureBindings(input))
+	// Assert
+	require.NoError(t, err)
+	require.EqualValues(t, 2, calls.Load())
+	require.Len(t, requests, 1)
+	request := string(<-requests)
+	require.Contains(t, request, `"model":"second"`)
+	require.Contains(t, request, `"model":"fixture"`)
+	require.True(t, results.Completeness.CorrelationComplete)
+	require.Len(t, results.Items, 2)
+	for i, row := range results.Items {
+		require.Equal(t, input.Items[1-i].ID, row.ID)
+		require.Equal(t, manager.base.profiles[1-i].Identity, row.Binding.Identity)
+		require.Equal(t, row.Binding.Identity, row.Response.Diagnostics.Profile)
+	}
+	require.Equal(t, prompty.BatchItemSuccess, results.Items[0].Outcome)
+	require.Equal(t, prompty.BatchItemIncomplete, results.Items[1].Outcome)
 }

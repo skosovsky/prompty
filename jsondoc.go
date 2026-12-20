@@ -106,7 +106,7 @@ func ProviderSettingsMap(opts *ModelOptions) (map[string]any, error) {
 	if opts == nil || len(opts.ProviderSettings) == 0 {
 		return map[string]any{}, nil
 	}
-	if !json.Valid(opts.ProviderSettings) {
+	if !opts.ProviderSettings.IsValid() {
 		return nil, errors.New("provider settings: invalid JSON object")
 	}
 	decoder := json.NewDecoder(bytes.NewReader(opts.ProviderSettings))

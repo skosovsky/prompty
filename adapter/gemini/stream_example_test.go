@@ -42,21 +42,24 @@ func ExampleAdapter_StreamEvents() {
 	client := adapter.NewClient(New(WithClient(sdk), WithModel("fixture"), WithProfiles(server.URL, profile)))
 	stream := client.ExecuteStream(context.Background(), prompty.SimplePrompt("hello"), prompty.StreamNative)
 	defer stream.Close()
-	for frame, streamErr := range stream.Events() {
+	for _, streamErr := range stream.Events() {
 		if streamErr != nil {
-			fmt.Println(streamErr)
 			return
 		}
-		for _, part := range frame.Content {
-			if text, ok := part.(prompty.TextPart); ok {
-				fmt.Println(text.Text)
-			}
-		}
-		for _, annotation := range frame.MessageAnnotations {
-			fmt.Println(annotation.Kind)
-		}
 	}
-	fmt.Println(stream.Status().State)
+	status := stream.Status()
+	if status.State != prompty.StreamCompleted {
+		return
+	}
+	text, textErr := status.Result.CompletedText()
+	if textErr != nil {
+		return
+	}
+	fmt.Println(text)
+	for _, annotation := range status.Result.MessageAnnotations {
+		fmt.Println(annotation.Kind)
+	}
+	fmt.Println(status.State)
 	// Output:
 	// hello
 	// candidate_citation_metadata

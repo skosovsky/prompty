@@ -1,0 +1,200 @@
+package compat
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	p "github.com/skosovsky/prompty"
+	t "github.com/skosovsky/toolsy"
+	"testing"
+)
+
+type fakeModel struct {
+	calls   []p.ContentPart
+	invoked *int
+}
+
+func (m fakeModel) Execute(context.Context, *p.PromptExecution) (*p.Response, error) {
+	if m.invoked != nil {
+		*m.invoked++
+	}
+	return p.NewResponse(m.calls), nil
+}
+func (m fakeModel) ExecuteStream(context.Context, *p.PromptExecution, p.StreamMode) *p.Stream {
+	panic("unused")
+}
+
+type args struct {
+	ID int64 `json:"id"`
+}
+type toolPort struct {
+	s        *t.Session
+	ext      *t.Extractor[args]
+	outcomes []t.ToolOutcome
+}
+
+func (b *toolPort) ValidateToolCall(name, raw string) error {
+	_, err := b.ext.ParseAndValidate([]byte(raw))
+	return err
+}
+func (b *toolPort) InvokeTool(ctx context.Context, name, raw string) (json.RawMessage, error) {
+	o, err := b.s.RunCall(ctx, t.ToolCall{ToolName: name, Input: t.ToolInput{ArgsJSON: []byte(raw)}})
+	b.outcomes = append(b.outcomes, o)
+	if err == nil && o.ExecutionError != nil {
+		err = o.ExecutionError
+	}
+	return json.RawMessage(o.Result), err
+}
+
+type rawTool struct {
+	name  string
+	calls *[]string
+	mode  string
+}
+
+func (x rawTool) Manifest() t.ToolManifest {
+	return t.ToolManifest{Name: x.name, Parameters: map[string]any{"type": "object", "properties": map[string]any{"id": map[string]any{"type": "integer"}}, "required": []string{"id"}}}
+}
+func (x rawTool) Execute(ctx context.Context, env *t.RunEnv, in t.ToolInput, yield func(t.Chunk) error) error {
+	*x.calls = append(*x.calls, in.CallID)
+	if x.mode == "pause" {
+		return t.YieldControl(yield, &t.PauseSignal{Reason: "approve"})
+	}
+	if x.mode == "business" {
+		return t.NewValidationError("rejected")
+	}
+	return yield(t.Chunk{Event: t.EventResult, Data: in.ArgsJSON, MimeType: t.MimeTypeJSON})
+}
+func setup(tst *testing.T, tools ...t.Tool) (*toolPort, *p.PromptExecution) {
+	tst.Helper()
+	reg, err := t.NewRegistryBuilder().Add(tools...).Build()
+	if err != nil {
+		tst.Fatal(err)
+	}
+	session, err := t.NewSession(reg)
+	if err != nil {
+		tst.Fatal(err)
+	}
+	ext, err := t.NewExtractor[args](false)
+	if err != nil {
+		tst.Fatal(err)
+	}
+	exec := &p.PromptExecution{}
+	scope := p.ToolScope{}
+	for _, tool := range tools {
+		m := tool.Manifest()
+		raw, e := json.Marshal(m.Parameters)
+		if e != nil {
+			tst.Fatal(e)
+		}
+		def := p.ToolDefinition{Name: m.Name, Description: m.Description, Parameters: p.JSONDocument(raw)}
+		exec.Tools = append(exec.Tools, def)
+		scope.Allowed = append(scope.Allowed, p.ToolManifestFromDefinition(def))
+	}
+	exec, err = exec.WithToolScope(scope)
+	if err != nil {
+		tst.Fatal(err)
+	}
+	return &toolPort{s: session, ext: ext}, exec
+}
+func TestSchemaNumberRoundtrip(tst *testing.T) {
+	var got int64
+	tool, err := t.NewTool[args, args]("lookup", "lookup", func(_ context.Context, _ *t.RunEnv, a args) (args, error) { got = a.ID; return a, nil })
+	if err != nil {
+		tst.Fatal(err)
+	}
+	bridge, exec := setup(tst, tool)
+	out, err := p.ExecuteWithTypedTools(context.Background(), fakeModel{calls: []p.ContentPart{p.ToolCallPart{ID: "native-1", Name: "lookup", Args: `{"id":9007199254740993}`}}}, exec, bridge)
+	if err != nil {
+		tst.Fatal(err)
+	}
+	if got != 9007199254740993 {
+		tst.Fatal(got)
+	}
+	part := out.Messages[len(out.Messages)-1].Content[0].(p.ToolResultPart)
+	tst.Logf("result: %+v", part)
+	if part.IsError {
+		tst.Fatal(part)
+	}
+}
+func TestBatchValidationAndCancellation(tst *testing.T) {
+	calls := []string{}
+	bridge, exec := setup(tst, rawTool{"lookup", &calls, ""})
+	_, err := p.ExecuteWithTypedTools(context.Background(), fakeModel{calls: []p.ContentPart{p.ToolCallPart{ID: "1", Name: "lookup", Args: `{"id":1}`}, p.ToolCallPart{ID: "2", Name: "lookup", Args: `{"id":"bad"}`}}}, exec, bridge)
+	if err == nil || len(calls) != 0 {
+		tst.Fatalf("error=%v effects=%v", err, calls)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	models := 0
+	_, err = p.ExecuteWithTypedTools(ctx, fakeModel{invoked: &models}, exec, bridge)
+	if !errors.Is(err, context.Canceled) || models != 0 {
+		tst.Fatalf("error=%v calls=%d", err, models)
+	}
+}
+func TestPortLosesCallID(tst *testing.T) {
+	calls := []string{}
+	bridge, exec := setup(tst, rawTool{"lookup", &calls, ""})
+	_, err := p.ExecuteWithTypedTools(context.Background(), fakeModel{calls: []p.ContentPart{p.ToolCallPart{ID: "native-1", Name: "lookup", Args: `{"id":1}`}}}, exec, bridge)
+	if err != nil {
+		tst.Fatal(err)
+	}
+	if len(calls) != 1 || calls[0] != "" {
+		tst.Fatal(calls)
+	}
+	tst.Log("native call ID is unavailable to ToolInvoker; ToolInput.CallID empty")
+}
+func TestPauseDoesNotStopNextTool(tst *testing.T) {
+	calls := []string{}
+	bridge, exec := setup(tst, rawTool{"pause", &calls, "pause"}, rawTool{"write", &calls, ""})
+	out, err := p.ExecuteWithTypedTools(context.Background(), fakeModel{calls: []p.ContentPart{p.ToolCallPart{ID: "p", Name: "pause", Args: `{"id":1}`}, p.ToolCallPart{ID: "w", Name: "write", Args: `{"id":2}`}}}, exec, bridge)
+	if !errors.Is(err, t.ErrPause) || len(calls) != 2 {
+		tst.Fatalf("error=%v calls=%v", err, calls)
+	}
+	if len(bridge.outcomes[0].Controls) != 1 {
+		tst.Fatal("control lost at toolsy boundary")
+	}
+	tst.Logf("pause returns error tool message, later tool still ran; messages=%d", len(out.Messages))
+}
+func TestBusinessFailureExplicitMapping(tst *testing.T) {
+	calls := []string{}
+	bridge, exec := setup(tst, rawTool{"lookup", &calls, "business"})
+	out, err := p.ExecuteWithTypedTools(context.Background(), fakeModel{calls: []p.ContentPart{p.ToolCallPart{ID: "b", Name: "lookup", Args: `{"id":1}`}}}, exec, bridge)
+	if err == nil || !out.Messages[len(out.Messages)-1].Content[0].(p.ToolResultPart).IsError {
+		tst.Fatalf("error=%v", err)
+	}
+	if bridge.outcomes[0].ExecutionError == nil {
+		tst.Fatal("missing business error")
+	}
+}
+func TestUnknownToolScopeFailsBeforeEffects(tst *testing.T) {
+	calls := []string{}
+	bridge, exec := setup(tst, rawTool{"lookup", &calls, ""})
+	_, err := p.ExecuteWithTypedTools(context.Background(), fakeModel{calls: []p.ContentPart{p.ToolCallPart{ID: "u", Name: "admin", Args: `{"id":1}`}}}, exec, bridge)
+	if !errors.Is(err, p.ErrToolScope) || len(calls) != 0 {
+		tst.Fatalf("error=%v effects=%v", err, calls)
+	}
+}
+func TestHostOwnedDispatchPreservesIdentityAndStopsControl(tst *testing.T) {
+	calls := []string{}
+	bridge, exec := setup(tst, rawTool{"pause", &calls, "pause"}, rawTool{"write", &calls, ""})
+	response := p.NewResponse([]p.ContentPart{p.ToolCallPart{ID: "native-p", Name: "pause", Args: `{"id":1}`}, p.ToolCallPart{ID: "native-w", Name: "write", Args: `{"id":2}`}})
+	var controls []t.ControlSignal
+	admitted, err := p.AdmitToolCalls(tst.Context(), exec, response, bridge)
+	if err != nil || len(admitted) != 2 {
+		tst.Fatalf("admission: %v %v", admitted, err)
+	}
+	for _, call := range admitted {
+		outcome, err := bridge.s.RunCall(context.Background(), t.ToolCall{ToolName: call.Name, Input: t.ToolInput{CallID: call.ID, ArgsJSON: []byte(call.Args)}})
+		controls = append(controls, outcome.Controls...)
+		if t.IsControlError(err) {
+			break
+		}
+		if err != nil {
+			tst.Fatal(err)
+		}
+	}
+	if len(calls) != 1 || calls[0] != "native-p" || len(controls) != 1 {
+		tst.Fatalf("calls=%v controls=%v", calls, controls)
+	}
+}

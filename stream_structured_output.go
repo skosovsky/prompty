@@ -7,10 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"iter"
 	"net/url"
 	"slices"
+
+	"github.com/skosovsky/prompty/internal/errclass"
 )
 
 const streamBufferPreviewLimit = 1024
@@ -73,7 +76,7 @@ func StreamStructuredOutput[T any](
 			return
 		}
 
-		streamCtx, cancel := context.WithCancel(ctx)
+		streamCtx, cancel := newStreamContext(ctx)
 		defer cancel()
 
 		parser := newStructuredStreamParser[T]()
@@ -88,14 +91,16 @@ func StreamStructuredOutput[T any](
 			return
 		}
 		defer func() { _ = stream.Close() }()
+		parser.contextErr = stream.lifetime.Err
 		validation := &structuredStreamValidation[T]{
-			parser:             parser,
-			validator:          validator,
-			pending:            nil,
-			deferredParts:      nil,
-			provisionalOutcome: false,
+			parser:       parser,
+			input:        documentIdentity{digest: sha256.New(), size: 0},
+			validator:    validator,
+			pending:      nil,
+			parseFailure: nil,
+			scanned:      false,
 		}
-		if bindErr := stream.attachValidation(validation.observe, validation.finish); bindErr != nil {
+		if bindErr := stream.attachValidation(ctx, validation); bindErr != nil {
 			yield(zero, bindErr)
 			return
 		}
@@ -157,29 +162,18 @@ func prepareStructuredStreamExecution[T any](exec *PromptExecution) (*PromptExec
 	return working, nil
 }
 
-func strictTextPartsFromContent(parts []ContentPart) ([]string, error) {
-	if len(parts) == 0 {
-		return nil, ErrEmptyTextResponse
-	}
-	out := make([]string, 0, len(parts))
-	for _, part := range parts {
-		switch x := part.(type) {
-		case TextPart:
-			if x.Text != "" {
-				out = append(out, x.Text)
-			}
-		case *TextPart:
-			if x == nil {
-				return nil, ErrEmptyTextResponse
-			}
-			if x.Text != "" {
-				out = append(out, x.Text)
-			}
-		default:
-			return nil, &NonTextResponseError{PartKinds: []string{contentPartKind(part)}}
+func strictStreamText(part ContentPart) (string, error) {
+	switch x := part.(type) {
+	case TextPart:
+		return x.Text, nil
+	case *TextPart:
+		if x == nil {
+			return "", ErrEmptyTextResponse
 		}
+		return x.Text, nil
+	default:
+		return "", &NonTextResponseError{PartKinds: []string{contentPartKind(part)}}
 	}
-	return out, nil
 }
 
 type structuredStreamParser[T any] struct {
@@ -191,12 +185,18 @@ type structuredStreamParser[T any] struct {
 	inString        bool
 	escape          bool
 	current         bytes.Buffer
+	deferred        []string
+	rejected        error
 	preview         [streamBufferPreviewLimit]byte
 	previewPosition int
 	previewCount    int
 	arrayHasItem    bool
 	arrayNeedsValue bool
 	maxObjectBytes  int
+	limitExceeded   bool
+	invalidSyntax   bool
+	domainRejected  bool
+	contextErr      func() error
 }
 
 func newStructuredStreamParser[T any]() *structuredStreamParser[T] {
@@ -256,7 +256,7 @@ func (p *structuredStreamParser[T]) feed(text string) ([]T, error) {
 			if err != nil {
 				return nil, err
 			}
-			if completed {
+			if completed && p.rejected == nil && p.deferred == nil {
 				out = append(out, item)
 			}
 		case streamJSONModeArray:
@@ -276,15 +276,15 @@ func (p *structuredStreamParser[T]) feed(text string) ([]T, error) {
 
 func (p *structuredStreamParser[T]) finish() error {
 	if !p.started {
+		if p.rejected != nil {
+			return p.rejected
+		}
 		return ErrEmptyTextResponse
 	}
-	if p.capturing || p.depth != 0 {
-		return p.errorf("incomplete JSON in stream")
+	if p.capturing || p.depth != 0 || !p.completed {
+		return errclass.Collect(p.rejected, p.errorf("incomplete JSON in stream"))
 	}
-	if p.started && !p.completed {
-		return p.errorf("incomplete JSON in stream")
-	}
-	return nil
+	return p.rejected
 }
 
 func isJSONWhitespace(ch byte) bool {
@@ -310,10 +310,7 @@ func (p *structuredStreamParser[T]) consumeObjectByte(ch byte) (T, bool, error) 
 		return zero, false, nil
 	}
 
-	item, err := p.decodeCurrent()
-	if err != nil {
-		return zero, false, err
-	}
+	item := p.decodeCurrent()
 	p.capturing = false
 	p.completed = true
 	return item, true, nil
@@ -356,14 +353,14 @@ func (p *structuredStreamParser[T]) consumeArrayByte(ch byte) ([]T, error) {
 		return nil, nil
 	}
 
-	item, err := p.decodeCurrent()
-	if err != nil {
-		return nil, err
-	}
+	item := p.decodeCurrent()
 	p.capturing = false
 	p.arrayHasItem = true
 	p.arrayNeedsValue = false
-	return []T{item}, nil
+	if p.rejected == nil && p.deferred == nil {
+		return []T{item}, nil
+	}
+	return nil, nil
 }
 
 func (p *structuredStreamParser[T]) startCapture(ch byte) {
@@ -378,6 +375,7 @@ func (p *structuredStreamParser[T]) startCapture(ch byte) {
 
 func (p *structuredStreamParser[T]) writeCapturedByte(ch byte) error {
 	if p.current.Len()+1 > p.maxObjectBytes {
+		p.limitExceeded = true
 		p.appendPreviewByte(ch)
 		return p.errorf("stream object too large (limit: %d bytes)", p.maxObjectBytes)
 	}
@@ -412,14 +410,46 @@ func (p *structuredStreamParser[T]) writeCapturedByte(ch byte) error {
 	return nil
 }
 
-func (p *structuredStreamParser[T]) decodeCurrent() (T, error) {
-	var item T
+// Check syntax in arrival order even if application decoding is delayed
+// or has stopped. An error from Validate can itself wrap a [json.SyntaxError].
+func (p *structuredStreamParser[T]) decodeCurrent() T {
+	var zero T
+	if p.rejected != nil || p.deferred != nil {
+		p.checkSyntax(p.current.Bytes())
+		if p.rejected == nil {
+			p.deferred = append(p.deferred, p.current.String())
+		}
+		return zero
+	}
+	item, err := p.decodeObject(p.current.String())
+	p.rejected = err
+	return item
+}
 
-	raw := p.current.String()
+func (p *structuredStreamParser[T]) checkSyntax(raw []byte) {
+	if p.invalidSyntax || json.Valid(raw) {
+		return
+	}
+	var value json.RawMessage
+	if err := json.Unmarshal(raw, &value); err != nil {
+		p.invalidSyntax = true
+		p.rejected = errclass.Collect(p.rejected, p.errorf("invalid streamed JSON object: %w", err))
+	}
+}
+
+func (p *structuredStreamParser[T]) decodeObject(raw string) (T, error) {
+	var item T
+	if p.contextErr != nil {
+		if err := p.contextErr(); err != nil {
+			p.checkSyntax([]byte(raw))
+			return item, errclass.Collect(err, p.rejected)
+		}
+	}
 	dec := json.NewDecoder(bytes.NewReader([]byte(raw)))
 	dec.UseNumber()
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&item); err != nil {
+		p.invalidSyntax = p.invalidSyntax || !json.Valid([]byte(raw))
 		return item, p.errorf("failed to decode streamed JSON object: %w", err)
 	}
 	if err := dec.Decode(&struct{}{}); err != io.EOF {
@@ -431,7 +461,13 @@ func (p *structuredStreamParser[T]) decodeCurrent() (T, error) {
 	if isNilStructuredValue(item) {
 		return item, p.errorf("decoded nil streamed result")
 	}
+	if p.contextErr != nil {
+		if err := p.contextErr(); err != nil {
+			return item, err
+		}
+	}
 	if err := validateStructuredValue(&item); err != nil {
+		p.domainRejected = true
 		return item, &ValidationError{
 			RawAssistantMessage: nil,
 			FeedbackPrompt:      semanticFeedbackText(err),
@@ -492,61 +528,143 @@ func schemaHasReferenceScope(value any) bool {
 	return false
 }
 
-type structuredStreamValidation[T any] struct {
-	parser             *structuredStreamParser[T]
-	validator          ValueValidator
-	pending            []T
-	deferredParts      []ContentPart
-	provisionalOutcome bool
+type documentIdentity struct {
+	digest hash.Hash
+	size   int64
 }
 
-func (v *structuredStreamValidation[T]) observe(chunk *ResponseChunk) error {
+func (d *documentIdentity) record(text string) {
+	_, _ = d.digest.Write([]byte(text))
+	d.size += int64(len(text))
+}
+
+func (d *documentIdentity) matches(document string) bool {
+	if int64(len(document)) != d.size {
+		return false
+	}
+	sum := sha256.Sum256([]byte(document))
+	return bytes.Equal(d.digest.Sum(nil), sum[:])
+}
+
+type structuredStreamValidation[T any] struct {
+	parser       *structuredStreamParser[T]
+	input        documentIdentity
+	validator    ValueValidator
+	pending      []T
+	parseFailure error
+	scanned      bool
+}
+
+func (v *structuredStreamValidation[T]) observe(chunk *ResponseChunk, stream *Stream) error {
 	v.pending = nil
-	if chunk.Kind == StreamFinish && chunk.Outcome != OutcomeCompleted {
-		return nil // authoritative outcome is classified at finalization
+	finished := chunk.Kind == StreamFinish
+	if finished && chunk.Outcome != OutcomeCompleted {
+		return nil // Drain until the authoritative outcome and usage are available in finish.
 	}
-	if chunk.Kind != StreamFinish && chunk.Outcome != "" && chunk.Outcome != OutcomeCompleted {
-		v.provisionalOutcome = true
+	if !finished && chunk.Outcome != "" && chunk.Outcome != OutcomeCompleted && v.parser.deferred == nil {
+		// Keep scanning object boundaries and enforcing the byte limit,
+		// without running the caller's decoder on a possible refusal.
+		v.parser.deferred = []string{}
 	}
-	// A provisional refusal/incomplete frame can contain non-JSON text.
-	// Retain it until Finish chooses between outcome failure and JSON parsing.
-	if v.provisionalOutcome && chunk.Kind != StreamFinish {
-		v.deferredParts = append(v.deferredParts, chunk.Content...)
-		return nil
+	domainBefore := v.parser.domainRejected
+	v.consumeContent(chunk.Content)
+	if v.parser.limitExceeded {
+		return errclass.Collect(v.parser.rejected, v.parseFailure)
 	}
-	parts := chunk.Content
-	if len(v.deferredParts) > 0 {
-		parts = append(v.deferredParts, parts...)
-		v.deferredParts = nil
-	}
-	if len(parts) == 0 {
-		return nil
-	}
-	texts, textErr := strictTextPartsFromContent(parts)
-	if textErr != nil {
-		return textErr
-	}
-	for _, text := range texts {
-		items, parseErr := v.parser.feed(text)
-		if parseErr != nil {
-			return parseErr
+	if finished {
+		v.releaseDeferred()
+		if !domainBefore && v.parser.domainRejected {
+			// Cancel even if a later separator in this frame was malformed.
+			_, err := v.checkedDocument(stream.Status().Result)
+			return err
 		}
-		v.pending = append(v.pending, items...)
+		v.scanned = true
+	}
+	if v.parser.rejected != nil || v.parseFailure != nil {
+		v.pending = nil
 	}
 	return nil
 }
-func (v *structuredStreamValidation[T]) finish(_ context.Context, response *Response) error {
+
+func (v *structuredStreamValidation[T]) releaseDeferred() {
+	for _, raw := range v.parser.deferred {
+		item, err := v.parser.decodeObject(raw)
+		if err != nil {
+			v.parser.rejected = errclass.Collect(err, v.parser.rejected)
+			break
+		}
+		v.pending = append(v.pending, item)
+	}
+	v.parser.deferred = nil
+}
+
+func (v *structuredStreamValidation[T]) consumeContent(parts []ContentPart) {
+	for _, part := range parts {
+		text, err := strictStreamText(part)
+		if err != nil {
+			// Reject the shape but keep counting bytes of text objects.
+			if v.parser.rejected == nil {
+				v.parser.rejected = err
+			}
+			continue
+		}
+		// Logical part order may differ from the incremental parser's input.
+		v.input.record(text)
+		// After a framing error, hash the suffix without restarting the parser.
+		if v.parseFailure == nil {
+			var items []T
+			items, v.parseFailure = v.parser.feed(text)
+			if v.parser.limitExceeded {
+				return
+			}
+			v.pending = append(v.pending, items...)
+		}
+	}
+}
+
+// A completed document cannot change during late usage. Preserve the
+// comparison on failed closeout without invoking the application validator.
+func (v *structuredStreamValidation[T]) interrupted(stream *Stream) error {
+	if !v.scanned {
+		return nil
+	}
+	_, err := v.checkedDocument(stream.Status().Result)
+	return err
+}
+
+func (v *structuredStreamValidation[T]) finish(ctx context.Context, response *Response) error {
 	if response.Outcome != OutcomeCompleted {
 		return &OutcomeError{Outcome: response.Outcome, FinishReason: response.FinishReason}
 	}
-	if finishErr := v.parser.finish(); finishErr != nil {
-		return finishErr
+	document, err := v.checkedDocument(response)
+	if err != nil {
+		return err
+	}
+	raw := JSONDocument(document)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return v.validator.ValidateJSON(raw)
+}
+
+// Even a rejected DTO can reveal a protocol violation. Compare the whole
+// input including any suffix received after a framing error.
+func (v *structuredStreamValidation[T]) checkedDocument(response *Response) (string, error) {
+	finishErr := v.parseFailure
+	if finishErr == nil {
+		finishErr = v.parser.finish()
+	} else {
+		finishErr = errclass.Collect(v.parser.rejected, finishErr)
 	}
 	document, textErr := response.StrictText()
 	if textErr != nil {
-		return textErr
+		return "", errclass.Collect(finishErr, textErr)
 	}
-	return v.validator.ValidateJSON(JSONDocument(document))
+	if !v.input.matches(document) {
+		// Make protocol classification independent of a DTO error hook.
+		return "", errclass.Collect(ErrStreamProtocol, finishErr)
+	}
+	return document, finishErr
 }
 
 func (v *structuredStreamValidation[T]) emit(stream *Stream, cancel context.CancelFunc, yield func(T, error) bool) {
@@ -567,8 +685,12 @@ func (v *structuredStreamValidation[T]) emit(stream *Stream, cancel context.Canc
 		}
 		// Finish can release provisional content even without new frame Content.
 		for _, item := range v.pending {
+			if stream.lifetime.Err() != nil {
+				break
+			}
 			if !yield(item, nil) {
-				cancel()
+				// Events stops the source and records consumer stop before
+				// the outer deferred cancel releases the invocation context.
 				return
 			}
 		}

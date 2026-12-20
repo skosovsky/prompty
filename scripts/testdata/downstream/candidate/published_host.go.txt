@@ -1,0 +1,24 @@
+package consumer
+
+import (
+	"context"
+	"errors"
+	"strings"
+
+	"github.com/skosovsky/prompty"
+)
+
+// This independent consumer records its own cancellation alongside a save error.
+// The joint profile tests report directly without the host supplying a cause.
+func runReport(ctx context.Context, l ledger, inv prompty.Invoker, read readPayroll) (explanation, error) {
+	got, err := report(ctx, l, inv, read)
+	if err != nil {
+		return explanation{}, errors.Join(err, ctx.Err())
+	}
+	return got, nil
+}
+
+// v0.14.3 returns a fresh error without an exported sentinel on this path.
+func hasSaveFailure(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "flowy: context canceled and save failed: flowy: checkpointer is required")
+}

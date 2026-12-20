@@ -15,28 +15,30 @@ response through a registered opaque context codec, admits the whole tool batch,
 passes native IDs/raw JSON to the real caller session and sends the correlated
 results in the next checked request. The exact integer is retained as raw JSON.
 
-`Admit` owns the execution snapshot; `Batch.Run` is called by one goroutine.
-`Batch.Pending` and `Outcomes` retain host evidence. Only `Batch.Execution` after
-all calls complete is eligible for continuation. Explicitly resolve a control
-with your authorization gate before invoking `ResumeApproval`. Infrastructure or
-unknown outcomes require external reconciliation; this recipe rejects retry.
-The sample pending approval uses an in-memory host gate, not authenticated IAM.
+The [dispatch bridge](../../integration/toolsy/README.md) owns admission and
+the in-memory cursor. This example owns the independent grant, registry lifetime,
+host identities, input extractor, context codecs and next provider request.
+A pending approval stops the batch. Retain the cause and reconcile outstanding
+effects before any further action. The demo has no persistent approval service.
 
-Business failures are checked even with nil Go error. Model projection supports
-JSON/plain text for model audience, with constant safe business-error text.
-Private/user audience, binary and unimplemented shapes fail with `ErrProjection`.
-Effects/progress/controls remain host evidence. OpenAI Chat rejects error results
-because it cannot preserve the error flag; the test verifies zero HTTP dispatch.
+Business errors require explicit opt-in, the outermost dispatch.MapBusinessErrors middleware, the dispatch.ObserveExecution after hook and a provider that preserves IsError.
+The OpenAI Chat test verifies rejection before HTTP. Host controls, effects and
+progress never become model text.
 
 `SaveResponse`/`RestoreResponse` implement an opaque storage profile preserving
 all canonical wire fields. It is not a semantic budgeting adapter; the host
-retains preceding history separately. `ToContext`/`FromContext` are a narrower
-semantic projection with explicit unsupported cases. Use `ContextCodec()` when
-persisting semantic messages: its registered host sidecar retains original raw
-argument strings, checks them against the semantic JSON before restoration, and
-rejects stale or unknown metadata rather than replacing changed arguments. URL images with MIME or
-bytes cannot map into the consumer's URL-only image shape; inline images retain
-MIME/bytes. Rich state and annotations use opaque storage, not text flattening.
+retains preceding history separately. For semantic history create a
+`chat.NewMapper(destination)` for the authorized endpoint, provider and model.
+Use `ImportHistory` with ordered `chat.Record` values and stable host IDs.
+Keep the returned `HistoryProof` (destination, required state IDs and SHA-256 digest)
+in the trusted host checkpoint, separately from the exact ordered messages.
+Verify before trimming or editing. Import an intentionally changed segment
+again only from trusted originals after checking its required state. Use
+`contexty.MessageCodec{Extensions: mapper.Codec.Extensions}` for persistence
+and `ExportHistory` with the same mapper and proof before sending.
+The chat adapter owns metadata and exact argument strings. This host admits
+text, images and tool exchanges. It rejects ambiguous image sources and
+reasoning projections. See [the round trips and rejection cases](checkpoint_test.go).
 
 For streaming, create `OwnStream`, run `Consume` on your chosen caller goroutine,
 and close the stream from callbacks. `Lifetime.Close` cancels and joins only from
@@ -46,34 +48,67 @@ until the joining cleanup finishes.
 
 ## Dependency matrix
 
-Use the same semantic tests with real dependencies in two modes:
+Each consumer runs the tests shipped with its own revision.
 
 ```sh
 scripts/host_dispatch_checks.sh local \
   --source toolsy=../toolsy --source contexty=../contexty --source routery=../routery \
   --run --report /tmp/host-local.log
-scripts/host_dispatch_checks.sh published --run --report /tmp/host-published.log
+# After publication or with verified local module archives
+scripts/host_dispatch_checks.sh published --ref v0.18.0 --run --report /tmp/host-published.log
 ```
 
-The local mode creates a temporary workspace with explicit source paths using
-Go's workspace commands and the toolchain required by go.mod. The
-published mode copies the consumer into a temporary directory, disables the
-workspace and all replacements, resolves a published root/adapter pair (latest
-by default, or `--ref`), and retains the pinned external consumer set in go.mod.
-The separate `host-dispatch.yml` CI workflow runs both modes. Source checkouts
+Both modes use a temporary module with `GOWORK=off`. Local mode replaces the
+root, OpenAI, dispatch, toolsy, contexty, contexty/integration/chat and routery
+with explicit source directories. Published mode downloads the example module
+for the requested tag, checks its pinned imports without replacements and fills
+missing checksums in the copy. Use `--ref v0.17.3` for the historical example,
+which predates the dispatch module.
+The separate `host-dispatch.yml` CI workflow runs local mode on main and pull requests, and both modes on root release tags. Source checkouts
 are pinned to the commits behind the declared external consumer releases.
 Source mode also accepts
-current local working trees and records their HEAD and uncommitted changes;
+current local working trees and records their HEAD and resolved module paths;
 passing those trees does not prove that remote default branches pass.
 
 Both modes run `-race -count=1`, lint and optionally the demo, and record actual
 module refs and commands in a text log (`--report`). Neither mode edits your
 go.mod/workspace files. Published mode rejects replacements anywhere in the
-resolved dependency graph. Tag-triggered CI checks that exact release; other
-runs check the latest published release.
+resolved dependency graph. Tag-triggered CI checks that exact release. During development the example uses v0.0.0 with a relative replace for the new dispatch module.
 
-A published root without `AdmitToolCalls` fails compilation explicitly. Run the
-published mode after publication before closing the issue.
+The [external Activity consumer](../../scripts/testdata/activity) runs with
+`scripts/verify-activity.sh local`. To exercise the joint workflow, use
+`scripts/verify-activity.sh joint ../flowy` with a compatible checkout containing
+the approval recovery example, Docker and a local `postgres:16.16-alpine`
+image. The script creates a disposable loopback-only database. The fixture
+reuses the workflow's signed decision and wait implementation. Each worker
+registers one tool. The no-grant preparation obtains a challenge and stops
+before any effect. Only the approved Activity can dispatch. A lost delivery
+resumes through authorized receipt inspection. An unknown receipt blocks
+continuation. The model endpoint in this test is a local assertion on the
+ordered results. Neither profile tests a production service.
 
 Offline fixtures establish contracts, not live model support, signatures,
 production storage durability, authenticated approvals or remote rollback.
+
+## Restart a stopped batch
+
+Run `(cd examples/host_dispatch && go test -race -count=1 -run '^TestRecoveryAcrossProcesses$' -v .)`
+from the repository root on macOS or Linux. The first model call uses the
+OpenAI client against local TLS. A child process opens the private file journal,
+reaches approval for A and exits. Fresh workers race to deliver the same
+decision through separate workers and through a shared host. The latter
+keeps pending bindings by attempt for the life of one delivery group. Only
+the winner issues the toolsy grant. B checks its own access
+and the receipt for A. The other cases race a separate decision for B or
+lose delivery after toolsy commits A or B. The final case loses the acknowledgment
+of the completed checkpoint. A separate owner reservation under the completion
+ID prevents a second send even when two readers recover identical history.
+The second HTTP request contains the original assistant and both tool results.
+
+The directory, decision issuer and fixed account belong to the fixture.
+The host compares the previous head under a directory lock and publishes
+a new owner record by rename. Abandoned locks require manual inspection.
+The single effect per operation holds for these injected failures and this
+local journal. The append to the effects file and the operation commit are
+separate writes. A crash between them requires reconciliation with the
+external system. See [migration](../../docs/migration.md#unfinished-host-actions).

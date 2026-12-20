@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"math"
 
@@ -88,11 +89,11 @@ func (b *Batches) Results(
 			}
 		}
 		if original.ModelOptions.Model == "" {
-			original.ModelOptions.Model = b.base.defaultModel
+			original.ModelOptions.Model = binding.Identity.Model
 		}
 		digest, err := prompty.BatchExecutionDigest(original)
 		if err != nil || digest != binding.ExecutionDigest ||
-			binding.Identity.Model != handle.Items[0].Identity.Model {
+			binding.Identity != handle.Items[0].Identity {
 			return result, prompty.ErrBatchScope
 		}
 		item, err := adapter.PrepareBatchResultItem(b.base, original)
@@ -156,12 +157,12 @@ func (b *Batches) Results(
 			}
 			if operationErr == nil {
 				downloaded = true
-				for _, record := range records {
-					if len(record) > lineLimit {
+				for i, record := range records {
+					if len(record) > lineLimit || source.inlineSizes[i] > lineLimit {
 						operationErr, downloaded = prompty.ErrBatchResults, false
 						break
 					}
-					item, parseErr := b.parseInlineItem(record, bindings, prepared)
+					item, parseErr := b.parseInlineItem(record, bindings, prepared, false)
 					if item.ID != "" {
 						result.Items = append(result.Items, item)
 					}
@@ -200,6 +201,7 @@ func (b *Batches) parseInlineItem(
 	payload json.RawMessage,
 	bindings map[string]prompty.BatchItemBinding,
 	prepared map[string]*adapter.PreparedBatchResultItem,
+	fileCheckpoint bool,
 ) (prompty.BatchItemResult, error) {
 	item := prompty.BatchItemResult{
 		ID:         "",
@@ -216,7 +218,7 @@ func (b *Batches) parseInlineItem(
 		Response json.RawMessage `json:"response"`
 		Error    json.RawMessage `json:"error"`
 	}
-	if json.Unmarshal(payload, &record) != nil || record.Metadata.Key == "" {
+	if jsonv2.Unmarshal(payload, &record) != nil || record.Metadata.Key == "" {
 		return item, prompty.ErrBatchResults
 	}
 	item.ID = record.Metadata.Key
@@ -243,6 +245,13 @@ func (b *Batches) parseInlineItem(
 	decoder.UseNumber()
 	if decoder.Decode(&raw) != nil {
 		return item, prompty.ErrBatchResults
+	}
+	// File checkpoints are unsupported. Check before SDK field folding
+	// can hide a contradictory token and admit a tool request.
+	if fileCheckpoint {
+		item.Outcome, item.ErrorKind = prompty.BatchItemIncomplete, "invalid_response"
+		item.Response = sdkUsageFailure(&raw)
+		return item, nil
 	}
 	response, parseErr := adapter.ParseBatchResultItem(b.base, prepared[item.ID], &raw)
 	item.Response = response

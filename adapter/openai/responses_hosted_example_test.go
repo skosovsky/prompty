@@ -12,7 +12,7 @@ import (
 
 func ExampleHostedSearchItems() {
 	// Deterministic SDK transport fixture; not a live model capability claim.
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, hostedOutputFixture)
 	}))

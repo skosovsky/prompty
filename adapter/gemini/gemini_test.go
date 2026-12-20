@@ -21,7 +21,7 @@ func TestMain(m *testing.M) {
 }
 
 func ExampleAdapter_Translate() {
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{
@@ -37,7 +37,7 @@ func ExampleAdapter_Translate() {
 
 func TestTranslate_TextOnly(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{
@@ -58,7 +58,7 @@ func TestTranslate_TextOnly(t *testing.T) {
 
 func TestTranslate_DoesNotMutatePromptExecution(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{Role: prompty.RoleSystem, Content: []prompty.ContentPart{prompty.TextPart{Text: "A"}}},
@@ -74,7 +74,7 @@ func TestTranslate_DoesNotMutatePromptExecution(t *testing.T) {
 
 func TestTranslate_SystemOnlyAddsSyntheticUserContent(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{
@@ -102,7 +102,7 @@ func TestTranslate_SystemOnlyAddsSyntheticUserContent(t *testing.T) {
 
 func TestTranslate_DeveloperOnlyAddsSyntheticUserContent(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{
@@ -126,7 +126,7 @@ func TestTranslate_DeveloperOnlyAddsSyntheticUserContent(t *testing.T) {
 
 func TestTranslate_SystemMessage(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{
@@ -147,7 +147,7 @@ func TestTranslate_SystemMessage(t *testing.T) {
 
 func TestTranslate_CacheControlIgnored(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{
@@ -190,7 +190,7 @@ func TestTranslate_CacheControlIgnored(t *testing.T) {
 
 func TestTranslate_WithTools(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{
@@ -217,7 +217,7 @@ func TestTranslate_WithTools(t *testing.T) {
 
 func TestTranslate_WithNativeForcedToolSelection(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{
@@ -250,7 +250,7 @@ func TestTranslate_WithNativeForcedToolSelection(t *testing.T) {
 
 func TestTranslate_GeminiSearchGroundingProviderSettings(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{
@@ -283,7 +283,7 @@ func TestTranslate_GeminiSearchGroundingProviderSettings(t *testing.T) {
 
 func TestTranslate_ProviderSettingsMapping(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{Role: prompty.RoleUser, Content: []prompty.ContentPart{prompty.TextPart{Text: "Hi"}}},
@@ -316,7 +316,7 @@ func TestTranslate_ProviderSettingsMapping(t *testing.T) {
 
 func TestTranslate_ProviderSettingsMapping_RejectsInvalidValues(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{Role: prompty.RoleUser, Content: []prompty.ContentPart{prompty.TextPart{Text: "Hi"}}},
@@ -337,7 +337,7 @@ func TestTranslate_ProviderSettingsMapping_RejectsInvalidValues(t *testing.T) {
 
 func TestTranslate_ProviderSettingsMapping_RejectsUnknownKey(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{Role: prompty.RoleUser, Content: []prompty.ContentPart{prompty.TextPart{Text: "Hi"}}},
@@ -356,7 +356,7 @@ func TestTranslate_ProviderSettingsMapping_RejectsUnknownKey(t *testing.T) {
 
 func TestTranslate_ToolResult(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{Role: prompty.RoleTool, Content: []prompty.ContentPart{
@@ -380,7 +380,7 @@ func TestTranslate_ToolResult(t *testing.T) {
 
 func TestTranslate_BatchedToolResults(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{Role: prompty.RoleTool, Content: []prompty.ContentPart{
@@ -413,7 +413,7 @@ func TestTranslate_BatchedToolResults(t *testing.T) {
 
 func TestTranslate_ModelOptions(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{Role: prompty.RoleUser, Content: []prompty.ContentPart{prompty.TextPart{Text: "Hi"}}},
@@ -432,7 +432,7 @@ func TestTranslate_ModelOptions(t *testing.T) {
 
 func TestTranslate_NilExecution(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	_, err := a.Translate(nil)
 	require.Error(t, err)
 	assert.ErrorIs(t, err, adapter.ErrNilExecution)
@@ -440,7 +440,7 @@ func TestTranslate_NilExecution(t *testing.T) {
 
 func TestTranslate_ForcedToolNotDeclared_ReturnsError(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	_, err := a.Translate(&prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{
@@ -457,7 +457,7 @@ func TestTranslate_ForcedToolNotDeclared_ReturnsError(t *testing.T) {
 
 func TestTranslate_ImagePartData(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	imgData := []byte{0xff, 0xd8, 0xff, 0xe0}
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
@@ -478,7 +478,7 @@ func TestTranslate_ImagePartData(t *testing.T) {
 
 func TestTranslate_ImagePartURL(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{Role: prompty.RoleUser, Content: []prompty.ContentPart{
@@ -500,7 +500,7 @@ func TestTranslate_ImagePartURL(t *testing.T) {
 
 func TestTranslate_ImagePartEmptyRejected(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{Role: prompty.RoleUser, Content: []prompty.ContentPart{
@@ -516,7 +516,7 @@ func TestTranslate_ImagePartEmptyRejected(t *testing.T) {
 
 func TestTranslate_AudioPartData(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	audioData := []byte{0x01, 0x02, 0x03}
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
@@ -536,7 +536,7 @@ func TestTranslate_AudioPartData(t *testing.T) {
 
 func TestTranslate_AudioPartURL(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{Role: prompty.RoleUser, Content: []prompty.ContentPart{
@@ -558,7 +558,7 @@ func TestTranslate_AudioPartURL(t *testing.T) {
 
 func TestTranslate_AssistantToolCalls(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{Role: prompty.RoleAssistant, Content: []prompty.ContentPart{
@@ -578,7 +578,7 @@ func TestTranslate_AssistantToolCalls(t *testing.T) {
 
 func TestTranslate_AssistantToolCall_RejectsArgsChunkWithoutGlue(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{Role: prompty.RoleAssistant, Content: []prompty.ContentPart{
@@ -593,7 +593,7 @@ func TestTranslate_AssistantToolCall_RejectsArgsChunkWithoutGlue(t *testing.T) {
 
 func TestTranslate_UnsupportedRole(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{Role: "unknown_role", Content: []prompty.ContentPart{prompty.TextPart{Text: "Hi"}}},
@@ -606,13 +606,20 @@ func TestTranslate_UnsupportedRole(t *testing.T) {
 
 func TestTranslate_MaxTokensTruncationGuard(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{Role: prompty.RoleUser, Content: []prompty.ContentPart{prompty.TextPart{Text: "Hi"}}},
 		},
 		ModelOptions: &prompty.ModelOptions{MaxTokens: new(int64(999_999_999_999))},
 	}
+	for _, budget := range []int64{999_999_999_999, 1024 - (1 << 32), -1, 0} {
+		exec.ModelOptions.MaxTokens = &budget
+		req, err := a.Translate(exec)
+		require.ErrorIs(t, err, adapter.ErrUnsupportedCapability)
+		require.Nil(t, req)
+	}
+	exec.ModelOptions.MaxTokens = new(int64(2147483647))
 	req, err := a.Translate(exec)
 	require.NoError(t, err)
 	assert.Equal(t, int32(2147483647), req.Config.MaxOutputTokens)
@@ -759,7 +766,7 @@ func TestParseResponse_EmptyContentAndNoToolCalls(t *testing.T) {
 
 func TestTranslate_InvalidToolCallArgs(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{
 		Messages: []prompty.ChatMessage{
 			{Role: prompty.RoleAssistant, Content: []prompty.ContentPart{
@@ -774,7 +781,7 @@ func TestTranslate_InvalidToolCallArgs(t *testing.T) {
 
 func TestTranslate_EmptyMessages(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{Messages: nil}
 	req, err := a.Translate(exec)
 	require.Error(t, err)
@@ -784,7 +791,7 @@ func TestTranslate_EmptyMessages(t *testing.T) {
 
 func TestTranslate_EmptyMessagesSlice(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	exec := &prompty.PromptExecution{Messages: []prompty.ChatMessage{}}
 	req, err := a.Translate(exec)
 	require.Error(t, err)
@@ -794,7 +801,7 @@ func TestTranslate_EmptyMessagesSlice(t *testing.T) {
 
 func TestTranslate_ResponseFormat(t *testing.T) {
 	t.Parallel()
-	a := New()
+	a := New(WithModel("fixture"))
 	schema := map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"answer": map[string]any{"type": "string"}},

@@ -50,6 +50,7 @@ func TestSelectedCacheCombinations(t *testing.T) {
 						exec.ResponseFormat = &prompty.SchemaDefinition{Schema: prompty.JSONDocument(`true`)}
 					case prompty.CapabilityReasoning:
 						fixture.descriptor.ReasoningSettings = []string{"thinking_mode"}
+						profile.Capabilities[prompty.CapabilityReasoning] = prompty.CapabilitySupported
 						profile.ModelOptionsSchema = prompty.JSONDocument(`true`)
 						exec.ModelOptions = &prompty.ModelOptions{
 							ProviderSettings: prompty.JSONDocument(`{"thinking_mode":"fixture"}`),

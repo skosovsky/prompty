@@ -1,6 +1,7 @@
 package openai
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -10,11 +11,12 @@ import (
 	"sync/atomic"
 	"testing"
 
-	sdk "github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
+	sdk "github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
 	"github.com/stretchr/testify/require"
 
 	"github.com/skosovsky/prompty"
+	"github.com/skosovsky/prompty/adapter"
 )
 
 const batchSuccessLine = `{"id":"batch_req_one","custom_id":"one","response":{"status_code":200,"request_id":"req_fixture","body":{"id":"chatcmpl_fixture","object":"chat.completion","model":"fixture","choices":[{"index":0,"message":{"role":"assistant","content":"answer"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7,"prompt_tokens_details":{"cached_tokens":2}}}},"error":null}`
@@ -89,7 +91,7 @@ func TestBatchesActualSDKFilesReverseCorrelationAndLifecycle(t *testing.T) {
 	t.Parallel()
 	// Arrange.
 	requests := make(chan string, 6)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body []byte
 		if r.URL.Path == "/v1/files" {
 			file, header, err := r.FormFile("file")
@@ -124,7 +126,23 @@ func TestBatchesActualSDKFilesReverseCorrelationAndLifecycle(t *testing.T) {
 	defer server.Close()
 	manager, input := batchFixtureManager(server), batchFixtureInput()
 	// Act.
+	// A missing selection cannot upload a file or dispatch even the first item.
+	manager.base.defaultModel = ""
+	_, missingErr := manager.Submit(t.Context(), input)
+	require.ErrorIs(t, missingErr, adapter.ErrInvalidModel)
+	require.Empty(t, requests)
+	manager.base.defaultModel = "fixture"
+	// A single model cannot be restored under two inconsistent family bindings.
+	conflict := prompty.CloneCapabilityProfile(manager.base.profiles[0])
+	conflict.Identity.ModelFamily = "other"
+	input.Items[1].Execution.Requirements.Override = &conflict
+	_, scopeErr := manager.Submit(t.Context(), input)
+	require.ErrorIs(t, scopeErr, prompty.ErrBatchScope)
+	require.Empty(t, requests)
+	input.Items[1].Execution.Requirements.Override = nil
+
 	submitted, err := manager.Submit(t.Context(), input)
+	manager.base.defaultModel = "changed-after-submit"
 	require.NoError(t, err)
 	document, err := prompty.EncodeBatchHandle(*submitted.Handle)
 	require.NoError(t, err)
@@ -168,7 +186,7 @@ func TestBatchesPartialAndDuplicateFilesKeepKnownStatus(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			// Arrange.
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/v1/files":
 					writeBatchUploadFixture(w)
@@ -215,7 +233,7 @@ func TestBatchesUnknownUploadAndSubmissionNeverRetry(t *testing.T) {
 			t.Parallel()
 			// Arrange.
 			var uploads, submits atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/v1/files" {
 					uploads.Add(1)
 					if phase == "submit" {
@@ -252,7 +270,7 @@ func TestBatchesInvalidIDsAndBindingsDoNotUpload(t *testing.T) {
 	t.Parallel()
 	// Arrange.
 	var calls atomic.Int32
-	server := httptest.NewServer(
+	server := httptest.NewTLSServer(
 		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { calls.Add(1); writeBatchUploadFixture(w) }),
 	)
 	defer server.Close()
@@ -260,6 +278,11 @@ func TestBatchesInvalidIDsAndBindingsDoNotUpload(t *testing.T) {
 	input.Items[1].ID = input.Items[0].ID
 	// Act.
 	_, duplicateErr := manager.Submit(t.Context(), input)
+	damaged := batchFixtureInput()
+	damaged.Items[1].AttemptID = "attempt\xff"
+	_, bindingErr := manager.Submit(t.Context(), damaged)
+	require.ErrorIs(t, bindingErr, prompty.ErrBatch)
+	require.Zero(t, calls.Load())
 	manager.files = NewBatchFiles("other-account", server.URL+"/v1", manager.base.client)
 	_, scopeErr := manager.Submit(t.Context(), batchFixtureInput())
 	// Assert.
@@ -295,7 +318,7 @@ func TestBatchesOriginalSchemaNumericFidelityAndRefusal(t *testing.T) {
 				line = strings.Replace(line, `"role":"assistant"`, `"role":"assistant","refusal":"cannot comply"`, 1)
 			}
 			uploads := make(chan string, 1)
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/v1/files":
 					file, _, err := r.FormFile("file")
@@ -349,7 +372,7 @@ func TestBatchesUnknownAcceptedIdentityIsReconcilable(t *testing.T) {
 	t.Parallel()
 	// Arrange.
 	var submissions atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/files" {
 			writeBatchUploadFixture(w)
 			return
@@ -385,7 +408,7 @@ func TestBatchesNativeTruncationExpiryAndUnknownUsage(t *testing.T) {
 		"",
 		1,
 	)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		switch request.URL.Path {
 		case "/v1/files":
 			writeBatchUploadFixture(w)
@@ -418,4 +441,139 @@ func TestBatchesNativeTruncationExpiryAndUnknownUsage(t *testing.T) {
 	require.Equal(t, "length", result.Items[2].Response.FinishReason)
 	require.Equal(t, prompty.OutcomeIncomplete, result.Items[2].Response.Outcome)
 	require.Equal(t, 7, result.Items[2].Response.Usage.TotalTokens)
+}
+
+func TestReasoningCapabilityBeforeChatOrBatchUpload(t *testing.T) {
+	t.Parallel()
+	for _, support := range []prompty.CapabilitySupport{prompty.CapabilityUnknown, prompty.CapabilityUnsupported, prompty.CapabilitySupported} {
+		t.Run(string(support), func(t *testing.T) {
+			t.Parallel()
+			var calls atomic.Int32
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				switch r.URL.Path {
+				case "/v1/files":
+					writeBatchUploadFixture(w)
+				case "/v1/batches":
+					writeBatchFixture(w, "validating")
+				default:
+					w.WriteHeader(http.StatusBadRequest)
+				}
+			}))
+			defer server.Close()
+			manager, input := batchFixtureManager(server), batchFixtureInput()
+			manager.base.defaultModel = "other"
+			profile := &manager.base.profiles[0]
+			profile.ModelOptionsSchema = prompty.JSONDocument(
+				`{"type":"object","properties":{"model":{"const":"fixture"},"provider_settings":{"properties":{"reasoning_effort":{"const":"low"}}}}}`,
+			)
+			profile.Capabilities[prompty.CapabilityReasoning] = support
+			for _, item := range input.Items {
+				item.Execution.ModelOptions = &prompty.ModelOptions{Model: "fixture"}
+			}
+			last := input.Items[len(input.Items)-1].Execution
+			last.ModelOptions.ProviderSettings = prompty.JSONDocument(`{"reasoning_effort":"low"}`)
+
+			_, chatErr := adapter.NewClient(manager.base).Execute(t.Context(), last)
+			_, batchErr := manager.Submit(t.Context(), input)
+
+			if support == prompty.CapabilitySupported {
+				require.Error(t, chatErr)
+				require.NoError(t, batchErr)
+				require.EqualValues(t, 3, calls.Load())
+				return
+			}
+			require.ErrorIs(t, chatErr, adapter.ErrCapabilityRequirement)
+			require.ErrorIs(t, batchErr, adapter.ErrCapabilityRequirement)
+			require.Zero(t, calls.Load())
+		})
+	}
+}
+
+func TestObservedBatchModelBindsResults(t *testing.T) {
+	t.Parallel()
+	for _, value := range []string{`"foreign"`, `""`, `null`, `1`, ""} {
+		t.Run("model="+value, func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/v1/files" {
+					writeBatchUploadFixture(w)
+					return
+				}
+				if r.Method == http.MethodPost {
+					writeBatchFixture(w, "validating")
+					return
+				}
+				source := httptest.NewRecorder()
+				writeBatchFixture(source, "completed")
+				replacement := ""
+				if value != "" {
+					replacement = `,"model":` + value
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, strings.ReplaceAll(source.Body.String(), `,"model":"fixture"`, replacement))
+			}))
+			defer server.Close()
+			manager := batchFixtureManager(server)
+			created, err := manager.Submit(t.Context(), batchFixtureInput())
+			require.NoError(t, err)
+
+			got, err := manager.Get(t.Context(), *created.Handle)
+
+			if value == "" {
+				require.NoError(t, err)
+				require.Equal(t, prompty.BatchEnded, got.Handle.Status)
+				return
+			}
+			require.ErrorIs(t, err, prompty.ErrBatchScope)
+			require.Equal(t, created.Handle, got.Handle)
+		})
+	}
+}
+
+type unavailableFiles struct {
+	prompty.BatchFileTransport
+}
+
+func (unavailableFiles) Upload(_ context.Context, _ prompty.BatchFileUpload) (*prompty.BatchFileUploadResult, error) {
+	return &prompty.BatchFileUploadResult{
+		HTTPStatus: http.StatusServiceUnavailable,
+		Resource:   prompty.BatchResourceRef{Kind: wireInput, ProviderID: "file-input"},
+	}, nil
+}
+
+func (unavailableFiles) Download(_ context.Context, _ prompty.BatchResourceRef) (*prompty.BatchFileDownload, error) {
+	return &prompty.BatchFileDownload{
+		HTTPStatus: http.StatusServiceUnavailable,
+		Body:       io.NopCloser(strings.NewReader(batchSuccessLine + "\n")),
+	}, nil
+}
+
+func TestFilePortFailureStopsBatch(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.URL.Path == "/v1/files" {
+			writeBatchUploadFixture(w)
+			return
+		}
+		writeBatchFixture(w, "completed")
+	}))
+	defer server.Close()
+	b := batchFixtureManager(server)
+	input := batchFixtureInput()
+	submitted, err := b.Submit(t.Context(), input)
+	require.NoError(t, err)
+	calls.Store(0)
+	b.files = unavailableFiles{b.files}
+
+	second, uploadErr := b.Submit(t.Context(), input)
+	result, downloadErr := b.Results(t.Context(), *submitted.Handle, batchFixtureBindings(input))
+
+	require.ErrorIs(t, uploadErr, prompty.ErrBatchFileUnknown)
+	require.False(t, second.SubmissionAttempted)
+	require.ErrorIs(t, downloadErr, prompty.ErrBatchResults)
+	require.False(t, result.Completeness.DownloadComplete)
+	require.Zero(t, calls.Load())
 }

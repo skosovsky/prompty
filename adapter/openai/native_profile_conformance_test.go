@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/openai/openai-go/v3"
+	"github.com/openai/openai-go/v4"
 	"github.com/stretchr/testify/require"
 
 	"github.com/skosovsky/prompty"
@@ -15,7 +15,7 @@ import (
 
 func forNativeFixtureModels(t *testing.T, run func(*testing.T, string)) {
 	t.Helper()
-	for _, model := range []string{openai.ChatModelGPT4o, "fixture"} {
+	for _, model := range []string{openai.ChatModel("fixture-sdk"), "fixture"} {
 		t.Run(model, func(t *testing.T) {
 			t.Parallel()
 			run(t, model)
@@ -28,7 +28,7 @@ func forNativeFixtureModels(t *testing.T, run func(*testing.T, string)) {
 //nolint:gocognit // Keep the complete ordered provider fixture and its assertions in one scenario.
 func TestNativeFixtureProfilesTerminalConformance(t *testing.T) {
 	t.Parallel()
-	for _, model := range []string{openai.ChatModelGPT4o, "fixture"} {
+	for _, model := range []string{openai.ChatModel("fixture-sdk"), "fixture"} {
 		t.Run(model, func(t *testing.T) {
 			t.Parallel()
 			for _, scenario := range []string{"completed", "read-failure", "early-eof"} {
@@ -98,7 +98,7 @@ func nativeConformanceReader(scenario string) (io.Reader, prompty.StreamState, e
 //nolint:gocognit // Keep the complete ordered provider fixture and its assertions in one scenario.
 func TestNativeFixtureProfilesStopConformance(t *testing.T) {
 	t.Parallel()
-	for _, model := range []string{openai.ChatModelGPT4o, "fixture"} {
+	for _, model := range []string{openai.ChatModel("fixture-sdk"), "fixture"} {
 		t.Run(model, func(t *testing.T) {
 			t.Parallel()
 			for _, stop := range []string{"break", "cancel", "close"} {

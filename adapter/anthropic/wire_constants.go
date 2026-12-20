@@ -7,6 +7,7 @@ const (
 	wireContentBlockStart  = "content_block_start"
 	wireDocumentIndex      = "document_index"
 	wireInputJSONDelta     = "input_json_delta"
+	wireNull               = "null"
 	wireLocal              = "local"
 	wireRedactedThinking   = "redacted_thinking"
 	wireServerToolUse      = "server_tool_use"
@@ -25,4 +26,18 @@ const (
 	wireContentBlockStop    = "content_block_stop"
 	wireDocumentTitle       = "document_title"
 	wireWebSearchToolResult = "web_search_tool_result"
+)
+
+const (
+	wireData         = "data"
+	wireMessage      = "message"
+	wireAssistant    = "assistant"
+	wireMessageStart = "message_start"
+	wireMessageDelta = "message_delta"
+	wireCitation     = "citation"
+)
+
+const (
+	wireStartBlock = "start_block_index"
+	wireEndBlock   = "end_block_index"
 )

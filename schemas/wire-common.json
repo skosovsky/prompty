@@ -2,10 +2,11 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://prompty.invalid/wire-common",
   "$defs": {
+    "modelID": {"type": "string", "pattern": "^[^\\s\\p{Z}\\p{Cc}]*$"},
     "identity": {
       "type": "object", "additionalProperties": false,
       "required": ["provider", "endpoint", "model"],
-      "properties": {"provider": {"type": "string"}, "endpoint": {"type": "string", "pattern": "^[^?#]*$", "not": {"pattern": "^([a-zA-Z][a-zA-Z0-9+.-]*:)?//[^/]*@"}}, "model": {"type": "string"}, "model_family": {"type": "string"}}
+      "properties": {"provider": {"type": "string"}, "endpoint": {"type": "string", "pattern": "^[^?#]*$", "not": {"pattern": "^([a-zA-Z][a-zA-Z0-9+.-]*:)?//[^/]*@"}}, "model": {"$ref": "#/$defs/modelID"}, "model_family": {"$ref": "#/$defs/modelID"}}
     },
     "envelope": {
       "type": "object", "additionalProperties": false,
@@ -75,7 +76,13 @@
 		    "disposition": {"enum": ["accepted", "unsupported", "not_applicable", "unknown"]}, "reason": {"type": "string"}}}},
 		"capture": {"$ref": "#/$defs/capture_report"},
         "checks": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["requirement", "status"],
-          "properties": {"requirement": {"type": "string"}, "status": {"enum": ["supported", "unsupported", "unknown"]}, "reason": {"type": "string"}}}}
+          "allOf": [
+            {"if": {"required": ["kind"], "properties": {"kind": {"const": "mime"}}},
+             "then": {"properties": {"requirement": {"pattern": "^(input|output)_mime:"}}}},
+            {"if": {"required": ["kind"], "properties": {"kind": {"const": "model_options"}}},
+             "then": {"properties": {"requirement": {"const": "model_options"}}}}
+          ],
+          "properties": {"kind": {"enum": ["mime", "model_options"]}, "requirement": {"type": "string"}, "status": {"enum": ["supported", "unsupported", "unknown"]}, "reason": {"type": "string"}}}}
       }
     },
     "schema_report": {

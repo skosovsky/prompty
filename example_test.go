@@ -3,7 +3,6 @@ package prompty_test
 import (
 	"context"
 	"fmt"
-	"iter"
 
 	"github.com/skosovsky/prompty"
 )
@@ -87,47 +86,4 @@ func Example() {
 	// Output:
 	// You are HelperBot.
 	// What is 2+2?
-}
-
-type exampleStructuredInvoker struct{}
-
-func (exampleStructuredInvoker) Execute(context.Context, *prompty.PromptExecution) (*prompty.Response, error) {
-	return prompty.NewResponse([]prompty.ContentPart{
-		prompty.TextPart{Text: `{"name":"Alice"}`},
-	}), nil
-}
-
-func (exampleStructuredInvoker) ExecuteStream(
-	ctx context.Context,
-	exec *prompty.PromptExecution,
-	mode prompty.StreamMode,
-) *prompty.Stream {
-	return prompty.NewStream(ctx, mode, func(ctx context.Context) iter.Seq2[*prompty.ResponseChunk, error] {
-		return func(yield func(*prompty.ResponseChunk, error) bool) {
-			resp, err := exampleStructuredInvoker{}.Execute(ctx, exec)
-			if err != nil {
-				yield(nil, err)
-				return
-			}
-			yield(&prompty.ResponseChunk{
-				Identity: prompty.StreamIdentity{MessageID: "", PartIDs: []string{"result:0"}},
-				Content:  resp.Content, Kind: prompty.StreamFinish, Outcome: resp.Outcome,
-			}, nil)
-		}
-	})
-}
-
-// ExampleGenerateStructured shows a single structured call. For multiple attempts with
-// self-correction history, use prompty.NewStructuredExecutor and an outer loop (see README).
-func ExampleGenerateStructured() {
-	type Result struct {
-		Name string `json:"name"`
-	}
-
-	result, err := prompty.GenerateStructured[Result](context.Background(), exampleStructuredInvoker{}, "Extract name")
-	if err != nil {
-		panic(err)
-	}
-	fmt.Println(result.Name)
-	// Output: Alice
 }

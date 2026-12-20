@@ -42,7 +42,7 @@ func ValidateResponseMetadata(response *Response) error {
 	if err := ValidateMessageAnnotations(response.MessageAnnotations); err != nil {
 		return err
 	}
-	if err := validateDiagnosticsEndpointIdentities(response.Diagnostics); err != nil {
+	if err := validateDiagnosticsIdentities(response.Model, response.Diagnostics); err != nil {
 		return err
 	}
 	if response.Diagnostics.Capture != nil {

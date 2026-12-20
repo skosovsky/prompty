@@ -19,7 +19,7 @@ func TestChatToolErrorCannotBecomeSuccess(t *testing.T) {
 		execution := prompty.SimplePrompt("fixture").
 			AddMessage(prompty.ChatMessage{Role: prompty.RoleTool, Content: []prompty.ContentPart{part}})
 		// Act.
-		request, err := New().Translate(execution)
+		request, err := New(WithModel("fixture")).Translate(execution)
 		// Assert.
 		require.ErrorIs(t, err, adapter.ErrUnsupportedContentType)
 		require.Nil(t, request)

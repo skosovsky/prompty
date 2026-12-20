@@ -5,9 +5,10 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
-	sdk "github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
+	sdk "github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
 
 	"github.com/skosovsky/prompty"
 	"github.com/skosovsky/prompty/adapter"
@@ -46,7 +47,7 @@ func (f *BatchFiles) validate() error {
 		return adapter.ErrNoClient
 	}
 	if f.binding.Provider != wireOpenai || strings.TrimSpace(f.binding.Endpoint) == "" ||
-		strings.TrimSpace(f.binding.AccountBinding) == "" {
+		!utf8.ValidString(f.binding.AccountBinding) || strings.TrimSpace(f.binding.AccountBinding) == "" {
 		return prompty.ErrBatchScope
 	}
 	return prompty.ValidateEndpointIdentity(f.binding.Endpoint)
@@ -92,7 +93,7 @@ func (f *BatchFiles) Upload(
 		return result, errors.Join(cause, ctx.Err())
 	}
 	if raw == nil || !uniqueResponseJSON([]byte(raw.RawJSON())) || !raw.JSON.ID.Valid() ||
-		!batchPathID.MatchString(raw.ID) ||
+		!validBatchPathID(raw.RawJSON(), "id", raw.ID) ||
 		raw.Object != "file" ||
 		raw.Purpose != wireBatch {
 		return result, prompty.ErrBatchFileUnknown
@@ -129,3 +130,13 @@ func (f *BatchFiles) Download(
 }
 
 var _ prompty.BatchFileTransport = (*BatchFiles)(nil)
+
+// Non-HTTP ports can leave the status unspecified. A reported failure must
+// not authorize submission or count as a complete download.
+func failedFileStatus(status int) bool {
+	return status != 0 && (status < 200 || status >= 300)
+}
+
+func usableDownload(file *prompty.BatchFileDownload) bool {
+	return file != nil && file.Body != nil && !failedFileStatus(file.HTTPStatus)
+}

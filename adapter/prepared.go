@@ -3,7 +3,6 @@ package adapter
 import (
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/skosovsky/prompty"
@@ -50,10 +49,6 @@ func Prepare[Req, Resp any](
 		return nil, ErrNoRuntimeDescriptor
 	}
 	desc := CloneRuntimeDescriptor(describer.RuntimeDescriptor())
-	if strings.TrimSpace(desc.Name) == "" || strings.TrimSpace(desc.Endpoint) == "" ||
-		strings.TrimSpace(desc.DefaultModel) == "" {
-		return nil, fmt.Errorf("%w: provider, endpoint and default model required", ErrNoRuntimeDescriptor)
-	}
 	working := exec.Clone()
 	_, hasNative := any(adp).(StreamerAdapter[Req])
 	report, err := Preflight(desc, working, mode, hasNative)
