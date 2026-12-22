@@ -95,7 +95,11 @@ class ClientProfileTest(unittest.TestCase):
             # Act and assert. Only the agreed core transition preserves scope.
             profile = fingerprint()
             del core["Replace"]
-            core.update(Version="v0.18.0", Sum="core-archive")
+            for rejected in ("v0.18.0", "v0.18.2"):
+                core.update(Version=rejected, Sum="core-archive")
+                with self.assertRaisesRegex(ValueError, "unreviewed core version"):
+                    fingerprint()
+            core.update(Version="v0.18.1", Sum="core-archive")
             self.assertEqual(profile, fingerprint())
             self.assertNotEqual(profile, fingerprint("linux"))
             src.write_text("package changed")

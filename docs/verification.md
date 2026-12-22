@@ -174,7 +174,7 @@ complete `govulncheck -db https://vuln.go.dev -show traces,version ./...`
 output from `adapter/ollama` (including the 2026-12-16 21:59:06 UTC database)
 and the build inputs from `client_profile()`. The latter include the Go
 environment, selected packages, non-standard source files and dependency
-versions and sums. The local core replacement and prepared core v0.18.0 must
+versions and sums. The local core replacement and prepared core v0.18.1 must
 supply identical compiled source. Server imports or changes in any of these
 inputs invalidate the decision. Even an unrelated database refresh requires
 review while the scanner still reports findings.
