@@ -1,7 +1,7 @@
 ---
 id: 0079
 title: "Вернуть автономный пример support_agent"
-status: in-progress
+status: done
 priority: medium
 created: 2026-12-22
 ---
@@ -21,3 +21,5 @@ created: 2026-12-22
 ## Заметки
 
 Инструменты описаны в шаблоне. Пример не выполняет операции с заказами.
+
+[Реализация](https://github.com/skosovsky/prompty/commit/a0b2a4f380b10f09a5bb6d25f900f6c6fbd687f5). Проверены go run, тест с -race и make check для 15 модулей.
