@@ -152,8 +152,11 @@ def tests(profile, strict):
         finished, skipped, failures = set(), set(), set()
         with subprocess.Popen(args, stdout=subprocess.PIPE, text=True) as proc:
             for line in proc.stdout:
-                print(line, end="")
                 event = json.loads(line)
+                if strict:
+                    print(line, end="")
+                elif event.get("Output"):
+                    print(event["Output"], end="")
                 if event["Action"] in ("fail", "build-fail"):
                     failures.add((event.get("Package", ""), event.get("Test", "")))
                 if "Test" in event and event["Action"] in ("pass", "skip", "fail"):

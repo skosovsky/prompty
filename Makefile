@@ -7,7 +7,9 @@ MODULES := $(sort $(patsubst ./%,%,$(shell find . -type d \( -name '.*' ! -name 
 
 .PHONY: vuln matrix
 test test-integration test-e2e test-live cover bench fuzz lint vuln:
-	@python3 -u scripts/check.py $(patsubst test-%,%,$@) $(MODULES)
+	@set -e; if test "$@" = test && test -z "$$GOPROXY$$RELEASE_GATE"; then \
+		proxy=$(cache_proxy); export GOPROXY="$$proxy" GONOPROXY=none; \
+	fi; python3 -u scripts/check.py $(patsubst test-%,%,$@) $(MODULES)
 
 matrix:
 	@set -e; for target in modules lint test test-integration test-e2e test-live vuln cover fuzz bench; do \
@@ -47,3 +49,38 @@ release-finish:
 
 release-abandon:
 	@./scripts/release.sh abandon
+
+# Keep generated binaries and downloaded toolchains outside source archives.
+TOOLS := $(HOME)/.local/share/prompty/$(shell awk '$$1=="go" {print $$2; exit}' go.mod)
+export PATH := $(TOOLS)/bin:$(TOOLS)/go/bin:$(PATH)
+
+.PHONY: setup build vet fmt generate run check
+setup:
+	@bash scripts/setup.sh
+
+build vet fmt:
+	@set -e; for module in $(MODULES); do \
+		printf '[%s] %s\n' "$@" "$$module"; \
+		if test "$@" = fmt; then (cd "$$module" && golangci-lint fmt ./...); \
+		elif test "$@" = build; then (cd "$$module" && go build -mod=readonly -o /dev/null ./...); \
+		else (cd "$$module" && go vet -mod=readonly ./...); fi; \
+	done
+
+generate:
+	@cd cmd/prompty-gen && go run -mod=readonly . -config testdata/prompty.yaml generate
+
+run:
+	@cd examples/host_dispatch && go run -mod=readonly ./cmd/demo
+
+# The generator tests also use an empty module cache. Let nested Go commands
+# read setup's verified archives. Releases supply their own isolated Go proxy.
+cache_proxy = $$(python3 -c 'import pathlib,subprocess; print((pathlib.Path(subprocess.check_output(["go","env","GOMODCACHE"],text=True).strip())/"cache/download").as_uri())')
+
+check:
+	@set -e; export GONOPROXY=none GOTOOLCHAIN=local; \
+	proxy=$(cache_proxy); export GOPROXY="$$proxy"; \
+	$(MAKE) --no-print-directory build vet lint; \
+	for module in $(MODULES); do \
+		printf '[test] %s\n' "$$module"; \
+		(cd "$$module" && go test -mod=readonly -race ./...); \
+	done

@@ -38,3 +38,5 @@ __pycache__/
 .vscode/
 *.swp
 Thumbs.db
+/examples/funcmap_tools/funcmap_tools
+/examples/git_prompts/git_prompts
