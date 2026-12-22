@@ -1,7 +1,8 @@
 # Binaries
 *.exe
 *.out
-support_agent
+/support_agent
+/examples/support_agent/support_agent
 
 # Coverage
 coverage.out

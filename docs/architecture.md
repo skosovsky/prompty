@@ -4,7 +4,7 @@ Prompty поставляется как библиотека. Сетевые к�
 
 ## Карта модулей
 
-`make modules` перечисляет 14 модулей. При проверке каждый собирается по своему go.mod с GOWORK=off. Корневой go.work связывает локальные исходники для разработки.
+`make modules` перечисляет 15 модулей. При проверке каждый собирается по своему go.mod с GOWORK=off. Корневой go.work связывает локальные исходники для разработки.
 
 | Модуль или группа | Ответственность |
 | --- | --- |
@@ -14,7 +14,7 @@ Prompty поставляется как библиотека. Сетевые к�
 | cmd/prompty-gen | CLI генерации пакета Go из конфигурации и манифестов |
 | integration/toolsy | Связь приложения с исполнителями инструментов |
 | ext/otelprompty | Инструментирование OpenTelemetry |
-| examples/{basic_chat,funcmap_tools,git_prompts,host_dispatch,secure_prompt} | Пять независимых потребителей |
+| examples/{basic_chat,funcmap_tools,git_prompts,host_dispatch,secure_prompt,support_agent} | Шесть независимых потребителей |
 
 ## Потоки данных
 

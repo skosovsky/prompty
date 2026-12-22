@@ -1,0 +1,55 @@
+id: support_agent
+version: "1.2"
+description: "Customer support agent with order management tools"
+
+model_options:
+  temperature: 0.7
+  max_tokens: 2048
+  top_p: 0.95
+
+metadata:
+  tags: [support, agent, tools]
+
+inputs:
+  user_name:
+    type: string
+    required: true
+  user_query:
+    type: string
+  bot_name:
+    type: string
+    default: "SupportBot"
+
+tools:
+  - name: get_order_status
+    description: "Get current order status by order ID"
+    parameters:
+      type: object
+      properties:
+        order_id:
+          type: string
+          description: "The order ID to look up"
+      required: [order_id]
+
+  - name: cancel_order
+    description: "Cancel an existing order"
+    parameters:
+      type: object
+      properties:
+        order_id:
+          type: string
+        reason:
+          type: string
+          description: "Cancellation reason"
+      required: [order_id]
+
+messages:
+  - role: system
+    content: |
+      You are {{ .Input.bot_name }}, a customer support assistant for {{ .Input.user_name }}.
+      {{ render_tools_as_xml .Tools }}
+      Respond in the user's language.
+
+  - role: user
+    content: "{{ .Input.user_query }}"
+    optional: true

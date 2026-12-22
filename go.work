@@ -12,6 +12,7 @@ use (
 	./examples/host_dispatch
 	./examples/git_prompts
 	./examples/secure_prompt
+	./examples/support_agent
 	./ext/otelprompty
 	./integration/toolsy
 	./remoteregistry/git
