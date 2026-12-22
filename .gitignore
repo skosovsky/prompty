@@ -17,3 +17,24 @@ examples/secure_prompt/secure_prompt
 
 # Local Cursor tasks, reports and editor state
 /.cursor/
+
+# Local build and profiling output
+*.test
+*.prof
+*.pprof
+/bin/
+/dist/
+/.cache/
+/.tools/
+/cmd/prompty-gen/prompty-gen
+__pycache__/
+*.pyc
+
+# Local settings and credentials
+.env
+.env.*
+!.env.example
+.idea/
+.vscode/
+*.swp
+Thumbs.db
