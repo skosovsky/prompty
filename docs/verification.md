@@ -1,5 +1,13 @@
 # Repository verification
 
+Run `make setup` once with network access and repeat after dependency changes.
+On minimal Debian or Ubuntu use `bash scripts/setup.sh` as root first.
+Review the generated fixture diff. Run `make check` for an offline build,
+vet, lint and ordinary race tests across all modules. Go may reuse test results.
+The local module proxy reads the download cache populated by setup.
+Use `make run` for the loopback demo. Keep the complete release sequence
+in the [runbook](release/runbook.md) separate from this development check.
+
 Make uses scripts/check.py to report Go and golangci-lint results. Modules are discovered
 from go.mod files, excluding hidden directories and vendor. Make exports
 `GOWORK=off` for each module. During `make test`, the generator’s
