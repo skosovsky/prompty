@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	github.com/go-git/go-git/v5 v5.19.5
-	github.com/skosovsky/prompty v0.17.3
+	github.com/skosovsky/prompty v0.18.2
 	github.com/stretchr/testify v1.12.1
 	go.uber.org/goleak v1.3.0
 )
@@ -39,8 +39,6 @@ require (
 	golang.org/x/text v0.45.0 // indirect
 	gopkg.in/warnings.v0 v0.1.2 // indirect
 )
-
-replace github.com/skosovsky/prompty => ../..
 
 // v0.16.1 regressed the published v0.16.0 API and omitted a module.
 retract v0.16.1
