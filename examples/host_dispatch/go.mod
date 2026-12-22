@@ -6,9 +6,9 @@ require (
 	github.com/openai/openai-go/v4 v4.15.0
 	github.com/skosovsky/contexty v0.14.0
 	github.com/skosovsky/contexty/integration/chat v0.14.0
-	github.com/skosovsky/prompty v0.18.0
-	github.com/skosovsky/prompty/adapter/openai v0.17.3
-	github.com/skosovsky/prompty/integration/toolsy v0.0.0
+	github.com/skosovsky/prompty v0.18.1
+	github.com/skosovsky/prompty/adapter/openai v0.18.1
+	github.com/skosovsky/prompty/integration/toolsy v0.18.1
 	github.com/skosovsky/routery v0.8.0
 	github.com/skosovsky/toolsy v0.22.2
 	github.com/stretchr/testify v1.12.1
@@ -32,9 +32,3 @@ require (
 	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/text v0.45.0 // indirect
 )
-
-replace github.com/skosovsky/prompty/adapter/openai => ../../adapter/openai
-
-replace github.com/skosovsky/prompty => ../..
-
-replace github.com/skosovsky/prompty/integration/toolsy => ../../integration/toolsy

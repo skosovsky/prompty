@@ -99,6 +99,12 @@ github.com/sergi/go-diff v1.4.5/go.mod h1:A0bzQcvG0E7Rwjx0REVgAGH58e96+X0MeOfepq
 github.com/sirupsen/logrus v1.7.0/go.mod h1:yWOB1SBYBC5VeMP7gHvWumXLIWorT60ONWic61uBYv0=
 github.com/skeema/knownhosts v1.3.3 h1:tiFvsjIW+xqP5cqVsod7atn/xm57OY6v9KwxB1xWUyA=
 github.com/skeema/knownhosts v1.3.3/go.mod h1:2y0ntYxeqSNxOw5pfqSVDcRyBt2FqfxhzNDPoKz/ifQ=
+github.com/skosovsky/prompty v0.18.1 h1:knN0jVhiPRS71sHjfgcs67SwY0BYKKXTLlnmRtOoIn4=
+github.com/skosovsky/prompty v0.18.1/go.mod h1:at5rI/FJKtXwHfcY0pIEsMwYYWAVcwtH7r1/VKo8Jyw=
+github.com/skosovsky/prompty/adapter/gemini v0.18.1 h1:MoKgZmuTIawtGPawTgzn6sNtlZAzoJ3x4saGwbR8AR0=
+github.com/skosovsky/prompty/adapter/gemini v0.18.1/go.mod h1:dokdO/oAbJXVg8qepjYKZKGBxAzWqEo7SmKGyMBY9wM=
+github.com/skosovsky/prompty/remoteregistry/git v0.18.1 h1:xia4efw+XJxKJD6XL9a6v+3uYz9mmHbGQuRL8pSbAvs=
+github.com/skosovsky/prompty/remoteregistry/git v0.18.1/go.mod h1:vj780JKZ+9Y/rz9xenxTuoIQ7gjKfD0xLg9TqPA5GqI=
 github.com/stretchr/objx v0.1.0/go.mod h1:HFkY916IF+rwdDfMAkV7OtwuqBVzrE8GR6GFx+wExME=
 github.com/stretchr/testify v1.2.2/go.mod h1:a8OnRcib4nhh0OaRAV+Yts87kKdq0PP7pXfy6kDkUVs=
 github.com/stretchr/testify v1.4.0/go.mod h1:j7eGeouHqKxXV5pUuKE4zz7dFj8WfuZ+81PSLYec5m4=

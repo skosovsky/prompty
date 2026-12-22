@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	github.com/anthropics/anthropic-sdk-go/v2 v2.26.0
-	github.com/skosovsky/prompty v0.17.3
+	github.com/skosovsky/prompty v0.18.1
 	github.com/stretchr/testify v1.12.1
 	go.uber.org/goleak v1.3.0
 )
@@ -59,8 +59,6 @@ require (
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20261214173527-5f09e1c32006 // indirect
 	gopkg.in/yaml.v2 v2.4.0 // indirect
 )
-
-replace github.com/skosovsky/prompty => ../..
 
 // v0.16.1 regressed the published v0.16.0 API and omitted a module.
 retract v0.16.1

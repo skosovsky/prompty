@@ -2,7 +2,7 @@ module github.com/skosovsky/prompty/examples/secure_prompt
 
 go 1.27.5
 
-require github.com/skosovsky/prompty v0.17.3
+require github.com/skosovsky/prompty v0.18.1
 
 require (
 	github.com/gabriel-vasile/mimetype v1.4.17 // indirect
@@ -16,8 +16,6 @@ require (
 	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/text v0.45.0 // indirect
 )
-
-replace github.com/skosovsky/prompty => ../..
 
 // v0.16.1 regressed the published v0.16.0 API and omitted a module.
 retract v0.16.1
