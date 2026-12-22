@@ -50,11 +50,19 @@ until the joining cleanup finishes.
 
 ## Dependency matrix
 
+From the repository root, run the standalone example without sibling checkouts.
+
+```sh
+(cd examples/host_dispatch && GOWORK=off go run ./cmd/demo)
+```
+
+The following cross-repository checks are optional. Set TOOLSY_DIR, CONTEXTY_DIR
+and ROUTERY_DIR to the corresponding checkout paths for local mode.
 Each consumer runs the tests shipped with its own revision.
 
 ```sh
 scripts/host_dispatch_checks.sh local \
-  --source toolsy=../toolsy --source contexty=../contexty --source routery=../routery \
+  --source "toolsy=$TOOLSY_DIR" --source "contexty=$CONTEXTY_DIR" --source "routery=$ROUTERY_DIR" \
   --run --report /tmp/host-local.log
 # After publication or with verified local module archives
 scripts/host_dispatch_checks.sh published --ref v0.18.0 --run --report /tmp/host-published.log
@@ -79,7 +87,7 @@ resolved dependency graph. Tag-triggered CI checks that exact release. During de
 
 The [external Activity consumer](../../scripts/testdata/activity) runs with
 `scripts/verify-activity.sh local`. To exercise the joint workflow, use
-`scripts/verify-activity.sh joint ../flowy` with a compatible checkout containing
+`scripts/verify-activity.sh joint "$FLOWY_DIR"` with a compatible checkout containing
 the approval recovery example, Docker and a local `postgres:16.16-alpine`
 image. The script creates a disposable loopback-only database. The fixture
 reuses the workflow's signed decision and wait implementation. Each worker

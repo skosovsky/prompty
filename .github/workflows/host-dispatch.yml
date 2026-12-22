@@ -65,7 +65,9 @@ jobs:
         working-directory: prompty
         run: >-
           scripts/host_dispatch_checks.sh local
-          --source toolsy=../toolsy --source contexty=../contexty --source routery=../routery
+          --source "toolsy=$GITHUB_WORKSPACE/toolsy"
+          --source "contexty=$GITHUB_WORKSPACE/contexty"
+          --source "routery=$GITHUB_WORKSPACE/routery"
           --run --report host-dispatch-local.log
       - name: Check published dependencies
         if: matrix.mode == 'published'
