@@ -236,7 +236,7 @@ def client_profile():
             if "Replace" in module:
                 if version != "v0.17.3" or module["Replace"]["Path"] != "../..":
                     raise ValueError("unreviewed core replacement")
-            elif version != "v0.18.2":
+            elif version != "v0.18.3":
                 raise ValueError("unreviewed core version")
             version = checksum = None
         elif "Replace" in module:
