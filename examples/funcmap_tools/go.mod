@@ -4,8 +4,8 @@ go 1.27.5
 
 require (
 	github.com/openai/openai-go/v4 v4.15.0
-	github.com/skosovsky/prompty v0.17.3
-	github.com/skosovsky/prompty/adapter/openai v0.17.3
+	github.com/skosovsky/prompty v0.18.3
+	github.com/skosovsky/prompty/adapter/openai v0.18.3
 )
 
 require (
@@ -28,7 +28,3 @@ require (
 
 // v0.16.1 regressed the published v0.16.0 API and omitted a module.
 retract v0.16.1
-
-replace github.com/skosovsky/prompty/adapter/openai => ../../adapter/openai
-
-replace github.com/skosovsky/prompty => ../..

@@ -3,7 +3,7 @@ module github.com/skosovsky/prompty/integration/toolsy
 go 1.27.5
 
 require (
-	github.com/skosovsky/prompty v0.17.3
+	github.com/skosovsky/prompty v0.18.3
 	github.com/skosovsky/toolsy v0.22.2
 	github.com/stretchr/testify v1.12.1
 )
@@ -21,5 +21,3 @@ require (
 	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/text v0.45.0 // indirect
 )
-
-replace github.com/skosovsky/prompty => ../..
