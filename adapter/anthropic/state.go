@@ -266,7 +266,8 @@ func anthropicOutcome(reason anthropic.StopReason) prompty.Outcome {
 		return prompty.OutcomeRefusal
 	case anthropic.StopReasonPauseTurn:
 		return prompty.OutcomePaused
-	case anthropic.StopReasonMaxTokens, anthropic.StopReasonModelContextWindowExceeded:
+	case anthropic.StopReasonMaxTokens, anthropic.StopReasonModelContextWindowExceeded,
+		anthropic.StopReasonSchemaEnforcementFailed:
 		fallthrough
 	default:
 		return prompty.OutcomeIncomplete

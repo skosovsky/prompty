@@ -46,6 +46,22 @@ func TestNativeRunningCannotComplete(t *testing.T) {
 	require.EqualValues(t, 1, calls.Load())
 }
 
+func TestSchemaEnforcementFailureRejectsToolCall(t *testing.T) {
+	t.Parallel()
+	// Arrange.
+	var message sdk.Message
+	require.NoError(t, message.UnmarshalJSON([]byte(`{"id":"fixture","role":"assistant","type":"message",
+		"content":[{"type":"tool_use","id":"x","name":"lookup","input":{}}],
+		"stop_reason":"schema_enforcement_failed","usage":{"input_tokens":1,"output_tokens":2}}`)))
+	// Act.
+	response, err := New().ParseResponse(&message)
+	// Assert.
+	require.ErrorIs(t, err, adapter.ErrInvalidResponse)
+	require.Empty(t, response.Content)
+	require.True(t, response.ContinuationUnavailable)
+	require.Equal(t, 2, response.Usage.CompletionTokens)
+}
+
 func TestMessagesStopBoundary(t *testing.T) {
 	t.Parallel()
 	const stop = `{"type":"message_stop"}`
@@ -53,6 +69,7 @@ func TestMessagesStopBoundary(t *testing.T) {
 	for name, events := range map[string][]string{
 		"error":   {`{"type":"error","error":{"type":"api_error","message":"fixture"}}`, done, stop},
 		"unknown": {`{"type":"future_semantic_event"}`, done, stop},
+		"schema":  {`{"type":"message_delta","delta":{"stop_reason":"schema_enforcement_failed"},"usage":{"output_tokens":2}}`, stop},
 		"window":  {`{"type":"message_delta","delta":{"stop_reason":"model_context_window_exceeded"},"usage":{"output_tokens":2}}`, stop},
 	} {
 		t.Run(name, func(t *testing.T) {

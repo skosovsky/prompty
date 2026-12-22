@@ -119,7 +119,7 @@ func validateNativeMessageDelta(fields map[string]json.RawMessage) error {
 	}
 	if raw, present := delta["stop_reason"]; present && !bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
 		reason, ok := sourceString(delta, "stop_reason", true)
-		if !ok || !knownReason(reason) {
+		if !ok || !acceptedStopReason(reason) {
 			return adapter.ErrInvalidResponse
 		}
 	}

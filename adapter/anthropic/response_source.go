@@ -110,7 +110,7 @@ func invalidStop(message *sdk.Message) *prompty.Response {
 // conflicting success marker, including in synthetic and batch responses.
 func consistentStop(message *sdk.Message) bool {
 	if message.Type != "" && message.Type != wireMessage || message.Role != "" && message.Role != wireAssistant ||
-		message.StopReason != "" && !knownReason(string(message.StopReason)) ||
+		message.StopReason != "" && !acceptedStopReason(string(message.StopReason)) ||
 		!utf8.ValidString(
 			message.StopSequence,
 		) || (message.StopSequence != "") != (message.StopReason == sdk.StopReasonStopSequence) {
@@ -183,8 +183,11 @@ func validateLocalCall(fields map[string]json.RawMessage) error {
 	return nil
 }
 
-func knownReason(reason string) bool {
+func acceptedStopReason(reason string) bool {
 	switch sdk.StopReason(reason) {
+	case sdk.StopReasonSchemaEnforcementFailed:
+		// The provider requires discarding the output, including any tool calls.
+		return false
 	case sdk.StopReasonEndTurn,
 		sdk.StopReasonStopSequence,
 		sdk.StopReasonMaxTokens,

@@ -255,7 +255,7 @@ func decodeHostedHistory(message prompty.ChatMessage) (hostedHistoryManifest, er
 		decoder := json.NewDecoder(bytes.NewReader(annotation.Value))
 		decoder.DisallowUnknownFields()
 		if found || !uniqueSyntheticJSON(annotation.Value) || decoder.Decode(&manifest) != nil ||
-			len(manifest.Items) == 0 || !knownReason(manifest.StopReason) {
+			len(manifest.Items) == 0 || !acceptedStopReason(manifest.StopReason) {
 			return manifest, prompty.ErrProviderState
 		}
 		found = true
