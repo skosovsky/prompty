@@ -10,7 +10,7 @@ The provider version, invoice, latency and observed usage are **NOT_RUN**.
 ## CountInput
 
 Use genai v1.85.0 (`gemini-2.5-flash`, inline image and text) and
-anthropic-sdk-go/v2 v2.25.0 (`claude-sonnet-4-5-20250929`, inline PDF,
+anthropic-sdk-go/v2 v2.26.0 (`claude-sonnet-4-5-20250929`, inline PDF,
 text and one function). Freeze the translated input during one checked
 preparation. Require explicit permission and exact destination binding.
 Reject oversized serialized bodies before transport, independently of
@@ -27,7 +27,7 @@ rejections and no extra false admissions.
 
 ## Decisions
 
-Use openai-go/v4 v4.14.0 (`gpt-6-luna`, DecisionService) and genai
+Use openai-go/v4 v4.15.0 (`gpt-6-luna`, DecisionService) and genai
 v1.85.0 (Gemini Decision 2 fixture, separate `v1beta` client).
 Fixtures use text only. Compare six labeled documents, three requiring
 review and three clear, against structured JSON checked by prompty.

@@ -30,21 +30,21 @@ jobs:
         if: matrix.mode == 'local'
         with:
           repository: skosovsky/toolsy
-          ref: 8980c53dac9ffabd91b1d00c0c7e5ae5cdab2707
+          ref: 882decc2455f5b467c87173e60481d778791b318
           path: toolsy
           persist-credentials: false
       - uses: actions/checkout@v7.0.1
         if: matrix.mode == 'local'
         with:
           repository: skosovsky/contexty
-          ref: d542e863a1844bbe160abbc1587399b208472ef7
+          ref: 5bbb795b545d9714da69e427a01cc3e190d3def5
           path: contexty
           persist-credentials: false
       - uses: actions/checkout@v7.0.1
         if: matrix.mode == 'local'
         with:
           repository: skosovsky/routery
-          ref: fc6a7cbcc9191d73ac11a6e3993d38e493c2b4b0
+          ref: c9d856a94ecd6310b6a7fbbc7323dcef1fc042c8
           path: routery
           persist-credentials: false
       - name: Test the dispatch bridge from an independent module

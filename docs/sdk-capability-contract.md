@@ -9,8 +9,8 @@ Number-preserving contracts; they cannot recover data lost before mapping.
 |---|---|---|
 | Gemini genai v1.85.0 | FunctionCall.Args and numeric PartialArg use SDK float64 values. Finite zero/one/fractions/nested values pass. Canonical signed state persists that representation and preserves signature bytes, part association, order and ID/name. Public SDK converter owns next request encoding. | Scalar zero and absent counters are indistinguishable: zero stays unknown, nonzero known. A present UsageMetadata object alone is insufficient. |
 | Ollama v0.40.25 | ToolCallFunctionArguments.ToMap uses SDK values, including rounded float64. Canonical ordinary history persists and replays via Chat; caller json.Number outbound remains separate. Opaque provider-state translation is unavailable. | Scalar zero stays unknown; nonzero prompt/eval counters known. Available total derivation requires known operands; no invented zero or cost. |
-| OpenAI v4.14.0 Chat/Responses | Public argument strings/RawJSON retain available raw numbers; native delta assembly does not use float64. | Public JSON field metadata retains explicit zero; missing stays unknown. |
-| Anthropic v2.25.0 Messages | Public RawMessage/RawJSON retain available raw numbers; native input_json_delta retains JSON text. | Public JSON field metadata retains explicit zero; missing stays unknown. |
+| OpenAI v4.15.0 Chat/Responses | Public argument strings/RawJSON retain available raw numbers; native delta assembly does not use float64. | Public JSON field metadata retains explicit zero; missing stays unknown. |
+| Anthropic v2.26.0 Messages | Public RawMessage/RawJSON retain available raw numbers; native input_json_delta retains JSON text. | Public JSON field metadata retains explicit zero; missing stays unknown. |
 
 Checked validation still enforces the original admitted schema against the
 available argument value: required, type, range and additionalProperties where

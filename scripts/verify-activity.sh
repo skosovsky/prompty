@@ -21,7 +21,7 @@ cp "$root"/scripts/testdata/activity/*.go "$root"/scripts/testdata/activity/"$mo
 # Reuse the example's checkpoint owner, with no second operation journal.
 sed '1s/package hostdispatch/package main/' "$root/examples/host_dispatch/recovery_store_test.go" > owner_test.go
 go mod init example.org/activity
-go mod edit -require=github.com/skosovsky/toolsy@v0.21.0 -require=github.com/stretchr/testify@v1.12.1
+go mod edit -require=github.com/skosovsky/toolsy@v0.22.2 -require=github.com/stretchr/testify@v1.12.1
 for module in . integration/toolsy; do
   path=github.com/skosovsky/prompty
   if [[ $module != . ]]; then path=$path/$module; fi
@@ -45,7 +45,7 @@ go mod tidy
 go mod verify
 go list -mod=readonly -m all
 go list -mod=readonly -m -json all
-go mod download -json github.com/skosovsky/toolsy@v0.21.0
+go mod download -json github.com/skosovsky/toolsy@v0.22.2
 cat go.sum
 go list -mod=readonly -deps -test -f '{{with .Module}}{{.Path}} {{.Version}}{{end}}' . | sort -u
 go test -race -mod=readonly -c -o "$stage/consumer.test" .

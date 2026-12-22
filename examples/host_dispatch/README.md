@@ -36,6 +36,8 @@ Verify before trimming or editing. Import an intentionally changed segment
 again only from trusted originals after checking its required state. Use
 `contexty.MessageCodec{Extensions: mapper.Codec.Extensions}` for persistence
 and `ExportHistory` with the same mapper and proof before sending.
+Contexty v0.14.0 requires a matching result for every tool call at export.
+Keep pending calls in the host checkpoint until their results are available.
 The chat adapter owns metadata and exact argument strings. This host admits
 text, images and tool exchanges. It rejects ambiguous image sources and
 reasoning projections. See [the round trips and rejection cases](checkpoint_test.go).

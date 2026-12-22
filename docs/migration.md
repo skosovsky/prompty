@@ -250,7 +250,7 @@ one under its original binding. Never relabel a saved handle.
 
 ## OpenAI Responses and SDK v4
 
-Use `github.com/openai/openai-go/v4` v4.14.0 and its v4 subpackages in
+Use `github.com/openai/openai-go/v4` v4.15.0 and its v4 subpackages in
 the same change as `adapter/openai.WithClient(&client)`. Configure HTTPS.
 In local tests trust only the fixture server via its Client method.
 

@@ -10,7 +10,7 @@ cd "$stage"
 cp "$root"/scripts/testdata/turns/*_test.go .
 sed '1s/package hostdispatch/package main/' "$root/examples/host_dispatch/recovery_store_test.go" > owner_test.go
 go mod init example.org/turns
-go mod edit -require=github.com/skosovsky/toolsy@v0.21.0 -require=github.com/stretchr/testify@v1.12.1
+go mod edit -require=github.com/skosovsky/toolsy@v0.22.2 -require=github.com/stretchr/testify@v1.12.1
 for dir in . integration/toolsy; do
   path=github.com/skosovsky/prompty
   if [[ $dir != . ]]; then path=$path/$dir; fi

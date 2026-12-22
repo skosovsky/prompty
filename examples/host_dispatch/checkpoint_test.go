@@ -320,6 +320,17 @@ func TestSemanticMappingRejectsInvalidUTF8(t *testing.T) {
 	}
 }
 
+func historyResult(callID, name string) chat.Record {
+	return chat.Record{ID: "result", Message: prompty.ChatMessage{
+		Role: prompty.RoleTool,
+		Content: []prompty.ContentPart{prompty.ToolResultPart{
+			ToolCallID: callID,
+			Name:       name,
+			Content:    []prompty.ContentPart{prompty.TextPart{Text: "done"}},
+		}},
+	}}
+}
+
 func TestSignedHistory(t *testing.T) {
 	t.Parallel()
 	// Arrange.
@@ -332,7 +343,14 @@ func TestSignedHistory(t *testing.T) {
 	require.NoError(t, err)
 	mapper := chat.NewMapper(destination)
 	now := time.Now()
-	records := []chat.Record{{ID: "signed", Message: message}}
+	records := []chat.Record{{ID: "signed", Message: message}, historyResult("call", "lookup")}
+	pending, pendingProof, err := ImportHistory(mapper, records[:1], now)
+	require.NoError(t, err)
+	// Act.
+	incomplete, err := ExportHistory(mapper, pending, pendingProof, now)
+	// Assert.
+	require.ErrorIs(t, err, contexty.ErrInvalidToolRound)
+	require.Nil(t, incomplete)
 	// Act.
 	history, proof, err := ImportHistory(mapper, records, now)
 	require.NoError(t, err)
@@ -365,13 +383,17 @@ func TestHistoryIdentity(t *testing.T) {
 				part = prompty.MediaPart{MediaType: "image", MIMEType: "image/png"}
 			}
 			message := prompty.ChatMessage{Role: prompty.RoleAssistant, Content: []prompty.ContentPart{part}}
-			history, proof, err := ImportHistory(mapper, []chat.Record{{ID: "asst", Message: message}}, now)
+			records := []chat.Record{{ID: "asst", Message: message}, historyResult("original", "read")}
+			history, proof, err := ImportHistory(mapper, records, now)
 			if change == "image" {
 				require.ErrorIs(t, err, ErrProjection)
 				require.Nil(t, history)
 				return
 			}
 			require.NoError(t, err)
+			original, err := ExportHistory(mapper, history, proof, now)
+			require.NoError(t, err)
+			require.Equal(t, records, original)
 			call := history[0].Parts[0].(contexty.ToolCallPart)
 			switch change {
 			case "id":

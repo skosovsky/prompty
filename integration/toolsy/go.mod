@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	github.com/skosovsky/prompty v0.17.3
-	github.com/skosovsky/toolsy v0.21.0
+	github.com/skosovsky/toolsy v0.22.2
 	github.com/stretchr/testify v1.12.1
 )
 
