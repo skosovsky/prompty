@@ -1,5 +1,7 @@
 # prompty
 
+[Developer guide](AGENTS.md) · [Architecture, contracts and tasks](docs/README.md)
+
 Before upgrading from v0.17.3, read the [v0.18.0 migration notice](docs/releases/v0.18.0/NOTICE.md) for breaking changes, data recovery and rollback limits.
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/skosovsky/prompty.svg)](https://pkg.go.dev/github.com/skosovsky/prompty)

@@ -1,3 +1,43 @@
+# Документация Prompty
+
+Начни с [инструкций](../AGENTS.md) и [карты потоков](architecture.md). Команды и профили собраны в [verification](verification.md), публикация и восстановление — в [runbook](release/runbook.md). [Аудит](ai-native-audit.md) содержит параметры облачной среды.
+
+## Задачи
+
+В [tasks](tasks/) один файл на задачу, имя `NNNN-short-name.md` латиницей. Выбери следующий свободный номер, после переноса это 0079. Образец для новой задачи приведён ниже.
+
+```markdown
+---
+id: 0079
+title: "Уточнить пример"
+status: todo
+priority: medium
+created: YYYY-MM-DD
+---
+
+## Зачем
+Какую проблему решаем.
+
+## Что сделать
+Изменения и границы контракта.
+
+## Критерии готовности
+Команда проверки и ожидаемый результат.
+
+## Заметки
+Блокировки, решения и ссылка на коммит.
+```
+
+Запиши фактическую дату создания. Приоритет выбирай из high, medium, low. Статус меняй с todo на in-progress при старте, на blocked с причиной при остановке и на done со ссылкой на коммит после проверки. [Указатель 0001–0078](history/README.md) сопоставляет карточки со старыми файлами. Цитаты внутри задач служат архивом.
+
+## Решения и история
+
+ADR в [decisions](decisions/) фиксируют контекст, решение и последствия. См. [границы модулей](decisions/0001-module-boundaries.md) и [автономную проверку](decisions/0002-offline-check.md).
+
+- [Контракт SDK](sdk-capability-contract.md) и [переход на официальные SDK](official-sdk-migration.md) пересекаются с матрицей провайдеров. Для текущих возможностей см. матрицу ниже.
+- Архив измерений включает [приёмку](performance-memory-acceptance.md), [метаданные](performance-memory-metadata.md), [удержание](performance-memory-retention.md), [проверку](performance-memory-validation.md) и [Task45](task45-performance.md). Цифры относятся к указанным версиям.
+- [История релизов](releases/) сохраняет ограничения конкретных переходов.
+
 # Current contracts
 
 Before upgrading from v0.17.3, read the [v0.18.0 migration notice](releases/v0.18.0/NOTICE.md) for breaking changes, data recovery and rollback limits.
